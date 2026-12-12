@@ -48,6 +48,8 @@ prediction across all of its duplicates.
 """
 
 from functools import partial
+import json
+import os
 from typing import Dict, List, Optional
 
 from huggingface_hub import hf_hub_download
@@ -385,10 +387,21 @@ class GraphQuotationAttribution:
         best_score: Dict[int, float] = {}
         best_mention: Dict[int, int] = {}
         max_quote_idx = -1
+
+        # Optional diagnostic export; inert unless explicitly enabled by env var.
+        audit_path = os.environ.get("MODERNBOOKNLP_QA_AUDIT")
+        try:
+            audit_top_k = max(1, int(os.environ.get("MODERNBOOKNLP_QA_AUDIT_TOP_K", "10")))
+        except ValueError as exc:
+            raise ValueError("MODERNBOOKNLP_QA_AUDIT_TOP_K must be an integer") from exc
+        audit_rows = []
+        winning_window: Dict[int, int] = {}
+        context_graph_index = 0
+
         device_type = 'cuda' if 'cuda' in self.device else 'cpu'
         
         with torch.no_grad():
-            for batch in tqdm(loader):
+            for batch_index, batch in enumerate(tqdm(loader)):
                 with torch.autocast(device_type='cuda', dtype=DTYPE):
                     g = batch["g"].to(self.device)
                     input_ids = batch["input_ids"].to(self.device)
@@ -424,23 +437,106 @@ class GraphQuotationAttribution:
     
                         probs = torch.softmax(scores, dim=-1)
                         top_vals, top_local = probs.max(dim=-1)
+
+                        this_context_index = context_graph_index
+                        context_graph_index += 1
                         
-                        for qg, val, local in zip(q_gidx, top_vals.tolist(), top_local.tolist()):
+                        for quote_row, (qg, val, local) in enumerate(
+                            zip(q_gidx, top_vals.tolist(), top_local.tolist())
+                        ):
                             if qg is None or qg < 0:
                                 continue  # virtual / non-predicted quote node
                             max_quote_idx = max(max_quote_idx, qg)
-    
+
                             mg = m_gidx[local]
+
+                            if audit_path:
+                                candidate_count = int(probs.size(1))
+                                k = min(audit_top_k, candidate_count)
+                                candidate_probs, candidate_local_indices = torch.topk(
+                                    probs[quote_row], k=k
+                                )
+                                candidates = []
+                                for rank, (candidate_prob, candidate_local) in enumerate(
+                                    zip(candidate_probs.tolist(), candidate_local_indices.tolist()),
+                                    start=1,
+                                ):
+                                    entity_idx = m_gidx[candidate_local]
+                                    candidate = {
+                                        "rank": rank,
+                                        "entity_index": entity_idx,
+                                        "probability": float(candidate_prob),
+                                        "logit": float(scores[quote_row, candidate_local].item()),
+                                    }
+                                    if entity_idx is not None and 0 <= entity_idx < len(entities):
+                                        entity_start, entity_end, entity_cat, entity_text = entities[entity_idx]
+                                        candidate.update({
+                                            "entity_start_token": int(entity_start),
+                                            "entity_end_token": int(entity_end),
+                                            "entity_category": str(entity_cat),
+                                            "entity_text": str(entity_text),
+                                        })
+                                    else:
+                                        candidate.update({
+                                            "entity_start_token": None,
+                                            "entity_end_token": None,
+                                            "entity_category": None,
+                                            "entity_text": None,
+                                        })
+                                    candidates.append(candidate)
+
+                                quote_start, quote_end = quotes[qg]
+                                quote_text = " ".join(
+                                    token.text for token in tokens[quote_start:quote_end + 1]
+                                )
+                                audit_rows.append({
+                                    "quote_index": int(qg),
+                                    "context_graph_index": int(this_context_index),
+                                    "batch_index": int(batch_index),
+                                    "graph_in_batch_index": int(bs),
+                                    "quote_start_token": int(quote_start),
+                                    "quote_end_token": int(quote_end),
+                                    "quote_text": quote_text,
+                                    "top1_entity_index": int(mg) if mg is not None else None,
+                                    "top1_probability": float(val),
+                                    "candidate_count": candidate_count,
+                                    "scored_entity_indices": [
+                                        int(entity_index) for entity_index in m_gidx
+                                        if entity_index is not None and entity_index >= 0
+                                    ],
+                                    "candidates": candidates,
+                                })
+
                             if mg is None or mg < 0:
                                 continue  # top choice was a virtual/placeholder mention -> no speaker
-    
+
                             if qg not in best_score or val > best_score[qg]:
                                 best_score[qg] = val
                                 best_mention[qg] = mg
+                                winning_window[qg] = this_context_index
 
         size = max_quote_idx +1 #n_quotes if n_quotes is not None else max_quote_idx + 1
         attributed_quotations: List[Optional[int]] = [None] * size
         for qg, mg in best_mention.items():
             if qg < size:
                 attributed_quotations[qg] = mg
+
+        if audit_path:
+            audit_file = os.path.abspath(os.path.expanduser(audit_path))
+            os.makedirs(os.path.dirname(audit_file), exist_ok=True)
+            with open(audit_file, "w", encoding="utf-8") as audit_out:
+                for row in audit_rows:
+                    quote_idx = row["quote_index"]
+                    row["selected_context_by_existing_rule"] = (
+                        winning_window.get(quote_idx) == row["context_graph_index"]
+                    )
+                    row["final_selected_entity_index"] = best_mention.get(quote_idx)
+                    row["final_selected_confidence"] = best_score.get(quote_idx)
+                    audit_out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            print(
+                f"Quotation-attribution candidate audit written: {audit_file} "
+                f"({len(audit_rows)} quote/context records, top {audit_top_k})",
+                flush=True,
+            )
+
         return attributed_quotations
