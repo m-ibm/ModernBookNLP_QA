@@ -245,7 +245,7 @@ def main():
     sum_mentions = rerank_quote_mentions(
         quote_spans, candidates, baseline_mentions, corefs, identity_aggregation="sum"
     )
-    sum_pred = {q: corefs[sum_mentions[q]] if sum_mentions[q] is not None else None for q in qids}
+    sum_pred = {q: corefs[sum_mentions[q]] if sum_mentions[q] is not None else 0 for q in qids}
 
     lambda_grid = [0.0, .1, .25, .5, .75, 1.0, 1.5, 2.0]
     dialogue_all = {}
@@ -256,7 +256,7 @@ def main():
             dialogue_max_gap_tokens=100, dialogue_groups=groups,
         )
         dialogue_all[weight] = {
-            q: corefs[mentions[q]] if mentions[q] is not None else None for q in qids
+            q: corefs[mentions[q]] if mentions[q] is not None else 0 for q in qids
         }
     chapters = sorted({aligned[q]["chapter"] for q in qids})
     dialogue_oof = {}
