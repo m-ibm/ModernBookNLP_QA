@@ -288,9 +288,16 @@ class GraphQuotationAttribution:
         self,
         batch_size: int = 32,
         device: Optional[str] = None,
-        is_direct=False
+        is_direct=False,
+        candidate_top_k: int = 10,
+        capture_candidate_scores: bool = False,
     ):
         
+        if int(candidate_top_k) < 1:
+            raise ValueError("candidate_top_k must be positive")
+        self.candidate_top_k = int(candidate_top_k)
+        self.capture_candidate_scores = bool(capture_candidate_scores)
+        self.last_candidate_scores = {}
         self.model = ModernQA(MODEL_CONFIG)
         if not is_direct : 
             model_path = os.path.join(MODEL_PATH, "ModernBERT_T2000.safetensors")
@@ -386,6 +393,7 @@ class GraphQuotationAttribution:
 
         best_score: Dict[int, float] = {}
         best_mention: Dict[int, int] = {}
+        best_candidate_scores = {}
         max_quote_idx = -1
 
         # Optional diagnostic export; inert unless explicitly enabled by env var.
@@ -511,6 +519,19 @@ class GraphQuotationAttribution:
                                 continue  # top choice was a virtual/placeholder mention -> no speaker
 
                             if qg not in best_score or val > best_score[qg]:
+                                if self.capture_candidate_scores:
+                                    candidate_k = min(self.candidate_top_k, probs.size(1))
+                                    candidate_probs, candidate_local_indices = torch.topk(
+                                        probs[quote_row], k=candidate_k
+                                    )
+                                    best_candidate_scores[qg] = [
+                                        (int(m_gidx[int(local_idx)]), float(probability))
+                                        for probability, local_idx in zip(
+                                            candidate_probs.tolist(), candidate_local_indices.tolist()
+                                        )
+                                        if m_gidx[int(local_idx)] is not None
+                                        and m_gidx[int(local_idx)] >= 0
+                                    ]
                                 best_score[qg] = val
                                 best_mention[qg] = mg
                                 winning_window[qg] = this_context_index
@@ -539,4 +560,5 @@ class GraphQuotationAttribution:
                 flush=True,
             )
 
+        self.last_candidate_scores = best_candidate_scores
         return attributed_quotations

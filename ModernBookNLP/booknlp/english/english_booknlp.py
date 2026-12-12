@@ -25,6 +25,15 @@ class EnglishBookNLP:
 
     def __init__(self, model_params):
 
+        self.modern_qa_reranker = dict(model_params.get("modern_qa_reranker") or {})
+        if self.modern_qa_reranker.get("enabled", False):
+            if not model_params.get("modern_qa", False) or model_params.get("direct_qa", False):
+                raise ValueError(
+                    "modern_qa_reranker requires modern_qa=True and direct_qa=False"
+                )
+            if self.modern_qa_reranker.get("identity_aggregation", "sum") not in {"sum", "max"}:
+                raise ValueError("identity_aggregation must be 'sum' or 'max'")
+
         with torch.no_grad():
 
             start_time = time.time()
@@ -163,7 +172,11 @@ class EnglishBookNLP:
 
             if self.doQuoteAttrib:
                 if model_params['modern_qa'] : 
-                    self.quote_attrib=GraphQuotationAttribution(is_direct=model_params['direct_qa'])
+                    self.quote_attrib=GraphQuotationAttribution(
+                        is_direct=model_params['direct_qa'],
+                        candidate_top_k=int(self.modern_qa_reranker.get("candidate_top_k", 10)),
+                        capture_candidate_scores=bool(self.modern_qa_reranker.get("enabled", False)),
+                    )
                 else : 
                     self.quote_attrib=QuotationAttribution(self.quoteAttribModel)
             
@@ -453,6 +466,44 @@ class EnglishBookNLP:
                 if self.doCoref:
                     torch.cuda.empty_cache()
                     assignments=self.litbank_coref.tag(tokens, entities, refs, genders, attributed_quotations, quotes)
+
+                    # Optional second-pass refinement. Disabled unless explicitly requested.
+                    reranker_cfg = self.modern_qa_reranker
+                    if reranker_cfg.get("enabled", False):
+                        candidate_scores = getattr(self.quote_attrib, "last_candidate_scores", None)
+                        if candidate_scores is None:
+                            raise RuntimeError(
+                                "Reranking is enabled but modern_qa.py did not retain candidate scores."
+                            )
+                        from booknlp.english.modernbooknlp_candidate_reranker import (
+                            chapter_groups_from_tokens,
+                            rerank_quote_mentions,
+                        )
+                        refined_mentions = rerank_quote_mentions(
+                            quotes=quotes,
+                            candidate_scores_by_quote=candidate_scores,
+                            baseline_mentions=attributed_quotations,
+                            entity_coref_ids=assignments,
+                            identity_aggregation=reranker_cfg.get("identity_aggregation", "sum"),
+                            dialogue_weight=float(reranker_cfg.get("dialogue_weight", 0.0)),
+                            dialogue_max_gap_tokens=int(reranker_cfg.get("dialogue_max_gap_tokens", 100)),
+                            dialogue_groups=chapter_groups_from_tokens(
+                                quotes, tokens,
+                                marker=str(reranker_cfg.get("chapter_marker", "NEWCHAPTERABC")),
+                            ),
+                            abstain_margin=(
+                                None if reranker_cfg.get("abstain_margin") is None
+                                else float(reranker_cfg["abstain_margin"])
+                            ),
+                        )
+                        if refined_mentions != attributed_quotations:
+                            attributed_quotations = refined_mentions
+                            assignments = self.litbank_coref.tag(
+                                tokens, entities, refs, genders, attributed_quotations, quotes
+                            )
+                            genders = genderEM.update_gender_from_coref(
+                                genders, entities, assignments
+                            )
 
                     print("--- coref: %.3f seconds ---" % (time.time() - start_time))
                     start_time=time.time()
