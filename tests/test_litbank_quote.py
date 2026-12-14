@@ -95,6 +95,17 @@ class QuoteTaggerTests(unittest.TestCase):
         self.assertEqual(make_tokens(repaired)[spans[0][0]].text, "“")
         self.assertEqual(make_tokens(repaired)[spans[0][1]].text, "”")
 
+
+    def test_straight_quote_continues_across_paragraphs(self):
+        text = '"First paragraph.\\n\\n"Second paragraph."'
+        self.assertEqual(self.tagger.repair_text(text, make_tokens(text)), text)
+        self.assertEqual(len(self.tagger.tag(make_tokens(text))), 1)
+
+    def test_apostrophes_are_ignored_in_later_chapter_too(self):
+        text = 'Chapter 1\\n\\n"Speech."\\n\\nChapter 2\\n\\nThe dogs\' bowls are clean.'
+        tokens = make_tokens(text)
+        self.assertEqual(self.tagger.repair_text(text, tokens), text)
+
     def test_unmatched_quote_is_repaired_before_next_chapter(self):
         text = "Chapter 1\n\n“Speech without a closer.\n\nChapter 2\n\n“New speech.”"
         repaired = self.tagger.repair_text(text, make_tokens(text))
