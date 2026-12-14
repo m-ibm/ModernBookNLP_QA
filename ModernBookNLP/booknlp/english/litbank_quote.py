@@ -173,9 +173,17 @@ class QuoteTagger:
         starts = []
 
         if tokens:
-            for group_number, (_, indices) in enumerate(cls._paragraph_groups(tokens)):
+            groups = cls._paragraph_groups(tokens)
+            for group_number, (_, indices) in enumerate(groups):
                 if group_number and cls._is_chapter_heading_group(tokens, indices):
-                    start = getattr(tokens[indices[0]], "startByte", None)
+                    # If a standalone separator paragraph immediately precedes
+                    # the heading, begin the new chapter at that paragraph.
+                    boundary_group = group_number
+                    previous_indices = groups[group_number - 1][1]
+                    if cls._is_separator_group(tokens, previous_indices):
+                        boundary_group -= 1
+                    boundary_index = groups[boundary_group][1][0]
+                    start = getattr(tokens[boundary_index], "startByte", None)
                     if start is not None:
                         start = int(start)
                         if 0 < start < len(text):
@@ -339,6 +347,23 @@ class QuoteTagger:
                 groups[-1][1].append(index)
         return groups
 
+    @staticmethod
+    def _is_separator_group(tokens, indices):
+        """Recognise a standalone structural separator without matching its text.
+
+        Separator paragraphs are punctuation/symbol-only groups or one
+        all-uppercase marker token. Ordinary prose groups are not separators.
+        """
+        if not indices:
+            return False
+        texts = [str(tokens[index].text) for index in indices]
+        joined = "".join(texts)
+        if not joined:
+            return False
+        if all(not character.isalnum() for character in joined):
+            return True
+        return len(indices) == 1 and joined.isupper() and len(joined) >= 5
+
     @classmethod
     def _is_chapter_heading_group(cls, tokens, indices):
         """Return whether a paragraph group starts with a conventional heading.
@@ -376,7 +401,12 @@ class QuoteTagger:
         starts = [0]
         for group_number, (_, indices) in enumerate(groups):
             if group_number and cls._is_chapter_heading_group(tokens, indices):
-                starts.append(indices[0])
+                # Carry a separator paragraph with the chapter that follows it.
+                boundary_group = group_number
+                previous_indices = groups[group_number - 1][1]
+                if cls._is_separator_group(tokens, previous_indices):
+                    boundary_group -= 1
+                starts.append(groups[boundary_group][1][0])
         starts = sorted(set(starts))
         boundaries = starts + [len(tokens)]
         return [
