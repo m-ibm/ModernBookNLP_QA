@@ -113,6 +113,45 @@ class QuoteTaggerTests(unittest.TestCase):
         spans = self.tagger.tag(make_tokens(repaired))
         self.assertEqual(len(spans), 2)
 
+    def test_heading_prefix_splits_shared_heading_and_body_paragraphs(self):
+        text = "Chapter One “unfinished speech.\\n\\nChapter Two “new speech.”"
+        tokens = make_tokens(text)
+
+        segments = self.tagger._token_chapter_segments(tokens)
+        self.assertEqual(len(segments), 2)
+        self.assertEqual(segments[1][0].text, "Chapter")
+
+        # The repair pass must use the same token-derived chapter boundary.
+        repaired = self.tagger.repair_text(text, tokens)
+        self.assertEqual(
+            repaired,
+            "Chapter One “unfinished speech.”\\n\\nChapter Two “new speech.”",
+        )
+        spans = self.tagger.tag(make_tokens(repaired))
+        self.assertEqual(len(spans), 2)
+
+    def test_numeric_roman_and_compound_spelled_chapter_numbers(self):
+        for heading in (
+            "Chapter 3 First prose sentence.",
+            "Chapter IV First prose sentence.",
+            "Chapter Forty - Two First prose sentence.",
+        ):
+            with self.subTest(heading=heading):
+                tokens = make_tokens("Previous prose.\\n\\n" + heading)
+                self.assertEqual(len(self.tagger._token_chapter_segments(tokens)), 2)
+
+    def test_word_chapter_in_ordinary_prose_is_not_a_boundary(self):
+        text = "chapter was the word he used.\\n\\nThe next paragraph follows."
+        tokens = make_tokens(text)
+        self.assertEqual(len(self.tagger._token_chapter_segments(tokens)), 1)
+
+    def test_heading_after_separator_paragraph_needs_no_separator_literal(self):
+        text = "Previous prose.\\n\\n* * *\\n\\nChapter Three First prose sentence."
+        tokens = make_tokens(text)
+        segments = self.tagger._token_chapter_segments(tokens)
+        self.assertEqual(len(segments), 2)
+        self.assertEqual(segments[1][0].text, "Chapter")
+
     def test_nested_alternate_delimiter_does_not_close_outer_quote(self):
         text = '"Outer speech with \'inner words\' still speaking."'
         repaired = self.tagger.repair_text(text, make_tokens(text))
