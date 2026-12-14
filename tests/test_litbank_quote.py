@@ -146,11 +146,20 @@ class QuoteTaggerTests(unittest.TestCase):
         self.assertEqual(len(self.tagger._token_chapter_segments(tokens)), 1)
 
     def test_heading_after_separator_paragraph_needs_no_separator_literal(self):
-        text = "Previous prose.\n\n* * *\n\nChapter Three First prose sentence."
-        tokens = make_tokens(text)
-        segments = self.tagger._token_chapter_segments(tokens)
-        self.assertEqual(len(segments), 2)
-        self.assertEqual(segments[1][0].text, "Chapter")
+        for separator in ("* * *", "DIVIDER_MARKER"):
+            with self.subTest(separator=separator):
+                text = (
+                    "Previous prose.\\n\\n"
+                    + separator
+                    + "\\n\\nChapter Three First prose sentence."
+                )
+                tokens = make_tokens(text)
+                segments = self.tagger._token_chapter_segments(tokens)
+                separator_token = next(
+                    token for token in tokens if token.text == separator.split()[0]
+                )
+                self.assertEqual(len(segments), 2)
+                self.assertEqual(segments[1][0].token_id, separator_token.token_id)
 
     def test_nested_alternate_delimiter_does_not_close_outer_quote(self):
         text = '"Outer speech with \'inner words\' still speaking."'
