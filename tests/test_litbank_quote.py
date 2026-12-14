@@ -1,7 +1,10 @@
 import re
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ModernBookNLP"))
 from booknlp.english.litbank_quote import QuoteTagger
 
 
@@ -55,6 +58,13 @@ class QuoteTaggerTests(unittest.TestCase):
         tokens = make_tokens(text)
         self.assertEqual(self.tagger.repair_text(text, tokens), text)
         self.assertEqual(self.tagger.tag(tokens), [])
+
+
+    def test_single_quote_dialogue_after_reporting_verb(self):
+        text = "He says 'hello'."
+        tokens = make_tokens(text)
+        self.assertEqual(self.tagger.repair_text(text, tokens), text)
+        self.assertEqual(len(self.tagger.tag(tokens)), 1)
 
     def test_possessive_apostrophe_is_not_quote_delimiter(self):
         text = "The dogs' bowls are clean."
