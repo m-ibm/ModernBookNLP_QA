@@ -255,6 +255,7 @@ class QuoteTagger:
                         "chapter": chapter_number,
                         "style": chosen["style"],
                         "closing_mark": close_mark,
+                        "inserted_at_character": start + content_end,
                         "inserted_before_trailing_whitespace": True,
                     })
 
