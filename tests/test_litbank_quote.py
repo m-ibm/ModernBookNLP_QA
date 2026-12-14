@@ -114,7 +114,7 @@ class QuoteTaggerTests(unittest.TestCase):
         self.assertEqual(len(spans), 2)
 
     def test_heading_prefix_splits_shared_heading_and_body_paragraphs(self):
-        text = "Chapter One “unfinished speech.\\n\\nChapter Two “new speech.”"
+        text = "Chapter One “unfinished speech.\n\nChapter Two “new speech.”"
         tokens = make_tokens(text)
 
         segments = self.tagger._token_chapter_segments(tokens)
@@ -125,7 +125,7 @@ class QuoteTaggerTests(unittest.TestCase):
         repaired = self.tagger.repair_text(text, tokens)
         self.assertEqual(
             repaired,
-            "Chapter One “unfinished speech.”\\n\\nChapter Two “new speech.”",
+            "Chapter One “unfinished speech.”\n\nChapter Two “new speech.”",
         )
         spans = self.tagger.tag(make_tokens(repaired))
         self.assertEqual(len(spans), 2)
@@ -137,16 +137,16 @@ class QuoteTaggerTests(unittest.TestCase):
             "Chapter Forty - Two First prose sentence.",
         ):
             with self.subTest(heading=heading):
-                tokens = make_tokens("Previous prose.\\n\\n" + heading)
+                tokens = make_tokens("Previous prose.\n\n" + heading)
                 self.assertEqual(len(self.tagger._token_chapter_segments(tokens)), 2)
 
     def test_word_chapter_in_ordinary_prose_is_not_a_boundary(self):
-        text = "chapter was the word he used.\\n\\nThe next paragraph follows."
+        text = "chapter was the word he used.\n\nThe next paragraph follows."
         tokens = make_tokens(text)
         self.assertEqual(len(self.tagger._token_chapter_segments(tokens)), 1)
 
     def test_heading_after_separator_paragraph_needs_no_separator_literal(self):
-        text = "Previous prose.\\n\\n* * *\\n\\nChapter Three First prose sentence."
+        text = "Previous prose.\n\n* * *\n\nChapter Three First prose sentence."
         tokens = make_tokens(text)
         segments = self.tagger._token_chapter_segments(tokens)
         self.assertEqual(len(segments), 2)
