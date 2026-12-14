@@ -28,8 +28,18 @@ class QuoteTagger:
         "gainst", "neath", "cept", "nuff", "n",
     }
     NOMINAL_POS = {"NOUN", "PROPN"}
+    CHAPTER_NUMBER_WORDS = frozenset(
+        "zero one two three four five six seven eight nine ten eleven twelve "
+        "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty "
+        "thirty forty fifty sixty seventy eighty ninety hundred thousand million "
+        "billion".split()
+    )
+    ROMAN_NUMERAL = re.compile(
+        r"(?i)^(?=.+)(?:M{0,4}(?:CM|CD|D?C{0,3})"
+        r"(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))$"
+    )
 
-    # Only explicit, standalone chapter headings are treated as boundaries.
+    # Only explicit, conventional chapter headings are treated as boundaries.
     # For callers that already process one chapter per input file, EOF is the
     # chapter boundary.
     CHAPTER_HEADING = re.compile(
@@ -152,19 +162,44 @@ class QuoteTagger:
         return chosen if chosen["marker_count"] else None
 
     @classmethod
-    def _chapter_ranges(cls, text):
-        starts = []
-        offset = 0
-        for line in text.splitlines(keepends=True):
-            if offset > 0 and cls.CHAPTER_HEADING.fullmatch(line.strip()):
-                starts.append(offset)
-            offset += len(line)
+    def _chapter_ranges(cls, text, tokens=None):
+        """Split text at detected chapter-heading paragraph starts.
 
+        Token paragraph structure is preferred because a heading and the first
+        narrative sentence can belong to the same paragraph. A preceding
+        separator paragraph is not inspected by its literal contents: the
+        heading is recognised at the start of its own paragraph group.
+        """
+        starts = []
+
+        if tokens:
+            for group_number, (_, indices) in enumerate(cls._paragraph_groups(tokens)):
+                if group_number and cls._is_chapter_heading_group(tokens, indices):
+                    start = getattr(tokens[indices[0]], "startByte", None)
+                    if start is not None:
+                        start = int(start)
+                        if 0 < start < len(text):
+                            starts.append(start)
+
+        # Retain support for callers without token information and for text
+        # with conventional standalone headings.
+        if not starts:
+            offset = 0
+            for line in text.splitlines(keepends=True):
+                if offset > 0 and cls.CHAPTER_HEADING.fullmatch(line.strip()):
+                    starts.append(offset)
+                offset += len(line)
+
+        starts = sorted(set(starts))
         if not starts:
             return [(0, len(text))]
 
         boundaries = [0] + starts + [len(text)]
-        return list(zip(boundaries[:-1], boundaries[1:]))
+        return [
+            (left, right)
+            for left, right in zip(boundaries[:-1], boundaries[1:])
+            if left < right
+        ]
 
     @classmethod
     def _apostrophe_offsets(cls, tokens):
@@ -227,7 +262,7 @@ class QuoteTagger:
         ignored_offsets = self._apostrophe_offsets(tokens)
         output = []
 
-        for chapter_number, (start, end) in enumerate(self._chapter_ranges(text), 1):
+        for chapter_number, (start, end) in enumerate(self._chapter_ranges(text, tokens), 1):
             segment = text[start:end]
             segment_apostrophes = {
                 offset - start for offset in ignored_offsets
@@ -306,9 +341,34 @@ class QuoteTagger:
 
     @classmethod
     def _is_chapter_heading_group(cls, tokens, indices):
-        heading = " ".join(tokens[index].text for index in indices).strip()
-        heading = re.sub(r"\s+([:.,;])", r"\1", heading)
-        return bool(cls.CHAPTER_HEADING.fullmatch(heading))
+        """Return whether a paragraph group starts with a conventional heading.
+
+        The remainder of the group may contain the first prose sentence. The
+        number may be Arabic, Roman, or spelled out; standalone hyphen tokens
+        in compound number words (for example, Forty - Two) are accepted.
+        """
+        if len(indices) < 2 or tokens[indices[0]].text.casefold() != "chapter":
+            return False
+
+        first_number = str(tokens[indices[1]].text).strip(".,:;()[]{}")
+        if first_number.isdigit() or cls.ROMAN_NUMERAL.fullmatch(first_number):
+            return True
+
+        number_count = 0
+        expecting_number = False
+        for index in indices[1:]:
+            word = str(tokens[index].text).casefold().strip(".,:;()[]{}")
+            if word in cls.CHAPTER_NUMBER_WORDS:
+                number_count += 1
+                expecting_number = False
+            elif word in {"-", "–", "—", "and"}:
+                if number_count == 0 or expecting_number:
+                    return False
+                expecting_number = True
+            else:
+                break
+
+        return number_count > 0 and not expecting_number
 
     @classmethod
     def _token_chapter_segments(cls, tokens):
