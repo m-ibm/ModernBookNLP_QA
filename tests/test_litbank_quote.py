@@ -149,9 +149,9 @@ class QuoteTaggerTests(unittest.TestCase):
         for separator in ("* * *", "DIVIDER_MARKER"):
             with self.subTest(separator=separator):
                 text = (
-                    "Previous prose.\\n\\n"
+                    "Previous prose.\n\n"
                     + separator
-                    + "\\n\\nChapter Three First prose sentence."
+                    + "\n\nChapter Three First prose sentence."
                 )
                 tokens = make_tokens(text)
                 segments = self.tagger._token_chapter_segments(tokens)
