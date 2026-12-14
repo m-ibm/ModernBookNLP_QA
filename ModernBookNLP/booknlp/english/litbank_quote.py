@@ -229,7 +229,11 @@ class QuoteTagger:
 
         for chapter_number, (start, end) in enumerate(self._chapter_ranges(text), 1):
             segment = text[start:end]
-            chosen = self._choose_text_style(segment, ignored_offsets)
+            segment_apostrophes = {
+                offset - start for offset in ignored_offsets
+                if start <= offset < end
+            }
+            chosen = self._choose_text_style(segment, segment_apostrophes)
             if chosen is None:
                 output.append(segment)
                 continue
