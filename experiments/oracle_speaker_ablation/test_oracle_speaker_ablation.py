@@ -1,4 +1,7 @@
+import csv
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from oracle_speaker_ablation import (
@@ -6,6 +9,7 @@ from oracle_speaker_ablation import (
     build_identity_aliases,
     build_oracle_speaker_map,
     norm,
+    write_no_anchor_quote_audit,
 )
 
 
@@ -89,6 +93,47 @@ class OracleSpeakerTests(unittest.TestCase):
         self.assertTrue(rows[0]["oracle_override"])
         self.assertEqual(rows[0]["anchor_entity_text"], "Taskin")
         self.assertEqual(summary["oracle_overrides"], 1)
+
+    def test_no_anchor_audit_lists_nearby_per_and_nom_mentions(self):
+        tokens = [
+            SimpleNamespace(
+                token_id=i,
+                text=f"t{i}",
+                inQuote=(i in {4, 5}),
+            )
+            for i in range(10)
+        ]
+        entities = [
+            (1, 1, "PROP_PER", "Taskin"),
+            (6, 6, "NOM_PER", "the inspector"),
+            (9, 9, "PROP_PER", "Faraway"),
+        ]
+        quotes = [(4, 5)]
+        alignment = [{
+            "quote_index": 0,
+            "quote_start_token": 4,
+            "quote_end_token": 5,
+            "reference_overlap_status": "aligned",
+            "reference_identity": "Taskin Cerush",
+            "reference_speaker": "Taskin Cerush",
+            "chapter": "1",
+            "fallback_reason": "no_unambiguous_unquoted_PER_anchor",
+            "baseline_entity_index": 0,
+        }]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "no_anchor_quote_audit.csv"
+            quote_count, row_count = write_no_anchor_quote_audit(
+                path, tokens, entities, quotes, alignment,
+                context_window_tokens=2,
+            )
+            with path.open(encoding="utf-8", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+
+        self.assertEqual(quote_count, 1)
+        self.assertEqual(row_count, 2)
+        self.assertEqual({row["candidate_text"] for row in rows}, {"Taskin", "the inspector"})
+        self.assertEqual({row["reference_identity"] for row in rows}, {"Taskin Cerush"})
+        self.assertEqual({row["quote_text"] for row in rows}, {"t4 t5"})
 
     def test_anonymous_reference_is_not_forced(self):
         tokens = [SimpleNamespace(token_id=i, startByte=i * 10, endByte=i * 10 + 5, inQuote=(i == 1)) for i in range(3)]

@@ -451,6 +451,154 @@ def write_alignment(path: Path, rows: list[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
+def write_no_anchor_quote_audit(
+    path: Path,
+    tokens: list[Any],
+    entities: list[tuple[Any, ...]],
+    quotes: list[tuple[int, int]],
+    alignment: list[dict[str, Any]],
+    context_window_tokens: int = 250,
+) -> tuple[int, int]:
+    """Export nearby PER/NOM mentions for every still-unanchored aligned quote.
+
+    This creates a review aid for the next experiment run. It deliberately
+    does not make any new anchor decisions or classify the unresolved cases.
+    One output row represents one candidate mention near one quote; an
+    unresolved quote with no nearby PER/NOM mention still gets a placeholder
+    row so every quote remains visible in the audit.
+    """
+    if context_window_tokens < 0:
+        raise ValueError("context_window_tokens must be non-negative")
+
+    unresolved = [
+        row for row in alignment
+        if row.get("reference_overlap_status") == "aligned"
+        and row.get("fallback_reason") == "no_unambiguous_unquoted_PER_anchor"
+    ]
+
+    fieldnames = [
+        "quote_index", "quote_start_token", "quote_end_token", "quote_text",
+        "reference_identity", "reference_speaker", "chapter", "fallback_reason",
+        "baseline_entity_index", "baseline_entity_start_token",
+        "baseline_entity_end_token", "baseline_entity_prop",
+        "baseline_entity_cat", "baseline_entity_text",
+        "candidate_entity_index", "candidate_start_token", "candidate_end_token",
+        "candidate_prop", "candidate_cat", "candidate_text",
+        "candidate_is_unquoted", "candidate_distance_tokens",
+        "candidate_is_potential_speaker",
+    ]
+
+    audit_rows = []
+    for alignment_row in unresolved:
+        quote_index = int(alignment_row["quote_index"])
+        if not 0 <= quote_index < len(quotes):
+            continue
+        quote_start, quote_end = map(int, quotes[quote_index])
+        quote_text = " ".join(
+            token.text for token in tokens[quote_start:quote_end + 1]
+        )
+
+        baseline_index_value = alignment_row.get("baseline_entity_index")
+        try:
+            baseline_index = int(baseline_index_value)
+        except (TypeError, ValueError):
+            baseline_index = None
+
+        baseline = None
+        if baseline_index is not None and 0 <= baseline_index < len(entities):
+            b_start, b_end, b_prop, b_cat, b_text = entity_fields(entities[baseline_index])
+            baseline = {
+                "baseline_entity_index": baseline_index,
+                "baseline_entity_start_token": b_start,
+                "baseline_entity_end_token": b_end,
+                "baseline_entity_prop": b_prop,
+                "baseline_entity_cat": b_cat,
+                "baseline_entity_text": b_text,
+            }
+        else:
+            baseline = {
+                "baseline_entity_index": baseline_index_value or "",
+                "baseline_entity_start_token": "",
+                "baseline_entity_end_token": "",
+                "baseline_entity_prop": "",
+                "baseline_entity_cat": "",
+                "baseline_entity_text": "",
+            }
+
+        base_row = {
+            "quote_index": quote_index,
+            "quote_start_token": quote_start,
+            "quote_end_token": quote_end,
+            "quote_text": quote_text,
+            "reference_identity": alignment_row.get("reference_identity", ""),
+            "reference_speaker": alignment_row.get("reference_speaker", ""),
+            "chapter": alignment_row.get("chapter", ""),
+            "fallback_reason": alignment_row.get("fallback_reason", ""),
+            **baseline,
+        }
+
+        nearby = []
+        for entity_index, entity in enumerate(entities):
+            start, end, prop, ner_type, text = entity_fields(entity)
+            if start < 0 or end < start or end >= len(tokens):
+                continue
+            # Keep proper PER and nominal mentions; pronouns cannot be safe
+            # identity anchors and are not useful as candidate introductions.
+            if prop == "PRON" or (ner_type != "PER" and prop != "NOM"):
+                continue
+            distance = max(0, start - quote_end - 1, quote_start - end - 1)
+            if distance > context_window_tokens:
+                continue
+            is_unquoted = not (
+                bool(tokens[start].inQuote) or bool(tokens[end].inQuote)
+            )
+            nearby.append({
+                "candidate_entity_index": entity_index,
+                "candidate_start_token": start,
+                "candidate_end_token": end,
+                "candidate_prop": prop,
+                "candidate_cat": ner_type,
+                "candidate_text": text,
+                "candidate_is_unquoted": is_unquoted,
+                "candidate_distance_tokens": distance,
+                "candidate_is_potential_speaker": (
+                    (ner_type == "PER" and prop != "PRON") or prop == "NOM"
+                ),
+            })
+
+        nearby.sort(key=lambda candidate: (
+            candidate["candidate_distance_tokens"],
+            candidate["candidate_start_token"],
+            candidate["candidate_entity_index"],
+        ))
+        if nearby:
+            for candidate in nearby:
+                row = dict(base_row)
+                row.update(candidate)
+                audit_rows.append(row)
+        else:
+            row = dict(base_row)
+            row.update({
+                "candidate_entity_index": "",
+                "candidate_start_token": "",
+                "candidate_end_token": "",
+                "candidate_prop": "",
+                "candidate_cat": "",
+                "candidate_text": "",
+                "candidate_is_unquoted": "",
+                "candidate_distance_tokens": "",
+                "candidate_is_potential_speaker": "",
+            })
+            audit_rows.append(row)
+
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(audit_rows)
+
+    return len(unresolved), len(audit_rows)
+
+
 def _install_coref_hook(nlp: Any, reference_csv: Path) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
@@ -536,6 +684,12 @@ def main() -> int:
         default=0.0,
         help="Minimum top1-vs-top2 probability margin; 0 disables this gate.",
     )
+    parser.add_argument(
+        "--no-anchor-context-tokens",
+        type=int,
+        default=250,
+        help="Token radius for nearby PER/NOM mentions in the no-anchor audit.",
+    )
     parser.add_argument("--allow-non-pronominal-coref", action="store_true")
     args = parser.parse_args()
 
@@ -545,6 +699,8 @@ def main() -> int:
     if not source.is_file() or not reference_csv.is_file():
         raise FileNotFoundError("Source text or reference CSV does not exist")
     output_dir.mkdir(parents=True, exist_ok=True)
+    if args.no_anchor_context_tokens < 0:
+        parser.error("--no-anchor-context-tokens must be non-negative")
 
     from booknlp.english.english_booknlp import EnglishBookNLP
     from booknlp.english.litbank_quote import QuoteTagger
@@ -609,12 +765,28 @@ def main() -> int:
         json.dumps(oracle_book, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     write_alignment(output_dir / "oracle_speaker_alignment.csv", captured["alignment"])
+    no_anchor_quote_count, no_anchor_audit_rows = write_no_anchor_quote_audit(
+        output_dir / "no_anchor_quote_audit.csv",
+        tokens,
+        entities,
+        quotes,
+        captured["alignment"],
+        context_window_tokens=args.no_anchor_context_tokens,
+    )
 
     summary = {
         "experiment": "oracle-speaker coreference ablation",
         "baseline": "PR #14 quote parser, ordinary ModernBERT joint QA, ordinary LitBankCoref",
         "oracle": "same mentions, spans, initial clusters and model; reference-aligned quotes point to one canonical existing unquoted PER mention",
         "configuration": model_params,
+        "experiment_settings": {
+            "no_anchor_audit_context_window_tokens": args.no_anchor_context_tokens,
+        },
+        "no_anchor_quote_audit": {
+            "unanchored_aligned_quotes": no_anchor_quote_count,
+            "candidate_rows": no_anchor_audit_rows,
+            "output_file": "no_anchor_quote_audit.csv",
+        },
         "alignment": captured["alignment_summary"],
         "metrics": captured["metrics"],
         "limitations": [
@@ -641,6 +813,10 @@ def main() -> int:
         f"- Aligned reference quotes: {captured['alignment_summary'].get('aligned_reference_quotes', 0):,}",
         f"- Oracle overrides: {captured['alignment_summary'].get('oracle_overrides', 0):,}",
         f"- Aligned quotes without safe anchor: {captured['alignment_summary'].get('aligned_but_no_anchor', 0):,}",
+        f"- No-anchor audit quotes exported: {no_anchor_quote_count:,}",
+        f"- Nearby PER/NOM mention rows exported: {no_anchor_audit_rows:,}",
+        "",
+        "The follow-on manual review input is no_anchor_quote_audit.csv. It contains every still-unanchored aligned quote and nearby non-pronominal PER/NOM mentions within the configured token radius; it does not auto-classify or auto-assign any of them.",
         "",
         "## Quote-speaker coreference (B-cubed)",
         "",

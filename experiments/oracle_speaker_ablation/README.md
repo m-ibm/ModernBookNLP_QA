@@ -62,6 +62,8 @@ hard-code thresholds for one novel.
 - Book.entities, Book.quotes, Book.book: ordinary predicted-speaker baseline.
 - Book.oracle.entities, Book.oracle.quotes, Book.oracle.book: oracle pass.
 - oracle_speaker_alignment.csv: quote-level alignment, anchor and fallback.
+- no_anchor_quote_audit.csv: every remaining aligned no-anchor quote, its
+  baseline pointer, and nearby PER/NOM candidate mentions for manual review.
 - oracle_speaker_summary.json: machine-readable metrics and configuration.
 - oracle_speaker_report.md: concise results.
 
@@ -94,6 +96,12 @@ The oracle alias matcher includes unique individual name components (including
 given names) as well as full names and suffixes. An individual component is a
 valid anchor only when it maps to exactly one reference identity; shared names
 and surnames remain ambiguous. Regression tests cover unique and shared
-components. The follow-on run should audit all remaining no-anchor aligned
-quotes after these matcher and pointer changes; the current experiment update
-does not pre-audit or pre-classify that remaining set.
+components.
+
+Every run now creates `no_anchor_quote_audit.csv` after the corrected matcher
+has been applied. It contains each remaining aligned quote with no safe anchor,
+its reference identity/speaker, baseline attribution pointer, and nearby
+non-pronominal PER/NOM mentions within 250 tokens by default (configurable via
+`--no-anchor-context-tokens`). Each nearby mention is a separate row. Quotes
+with no nearby candidate still receive a placeholder row. This is an audit
+export only: it does not infer new anchors or label the unresolved cases.
