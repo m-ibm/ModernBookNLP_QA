@@ -351,27 +351,33 @@ def calculate_metrics(
         om = b3_metrics(gold, oracle)
         return {"baseline": bm, "oracle": om, "delta_f1": om["f1"] - bm["f1"]}
 
-    # Assign each first-person mention to the smallest aligned quote containing it.
-    quote_owner: dict[int, int] = {}
-    for row in aligned:
-        qi = int(row["quote_index"])
-        start, end = quotes[qi]
-        for entity_index, entity in enumerate(entities):
-            ent_start, ent_end, prop, ner_type, text = entity_fields(entity)
-            if prop != "PRON" or ner_type != "PER" or norm(text) not in FIRST_PERSON:
-                continue
-            if ent_start < start or ent_end > end:
-                continue
-            previous = quote_owner.get(entity_index)
-            if previous is None or (end - start) < (quotes[previous][1] - quotes[previous][0]):
-                quote_owner[entity_index] = qi
+    # Build a token-to-quote lookup once, avoiding a quote x entity nested scan.
+    token_owner: dict[int, int] = {}
+    quote_width: dict[int, int] = {}
+    for qi, (start, end) in enumerate(quotes):
+        width = int(end) - int(start)
+        quote_width[qi] = width
+        for token_id in range(int(start), int(end) + 1):
+            previous = token_owner.get(token_id)
+            if previous is None or width < quote_width[previous]:
+                token_owner[token_id] = qi
 
-    fp_gold, fp_base, fp_oracle = [], [], []
     aligned_by_q = {int(row["quote_index"]): row for row in aligned}
-    for entity_index, qi in quote_owner.items():
+    fp_gold, fp_base, fp_oracle = [], [], []
+    for entity_index, entity in enumerate(entities):
+        start, end, prop, ner_type, text = entity_fields(entity)
+        if prop != "PRON" or ner_type != "PER" or norm(text) not in FIRST_PERSON:
+            continue
+        qi = token_owner.get(start)
+        if qi is None or qi not in aligned_by_q:
+            continue
+        q_start, q_end = quotes[qi]
+        if start < q_start or end > q_end:
+            continue
         fp_gold.append(aligned_by_q[qi]["reference_identity"])
         fp_base.append(baseline_assignments[entity_index])
         fp_oracle.append(oracle_assignments[entity_index])
+
     fp_base_metrics = b3_metrics(fp_gold, fp_base)
     fp_oracle_metrics = b3_metrics(fp_gold, fp_oracle)
 
@@ -392,7 +398,6 @@ def calculate_metrics(
         },
         "per_chapter": per_chapter,
     }
-
 
 def write_entities(path: Path, entities: list[tuple[Any, ...]], assignments: list[Any]) -> None:
     with path.open("w", encoding="utf-8", newline="") as fh:
@@ -550,6 +555,18 @@ def main() -> int:
 
     if not captured:
         raise RuntimeError("Coreference hook was not called; check the pipeline configuration")
+
+    # Reference offsets point into the unmodified source. Refuse to score a
+    # run that inserted a delimiter before tokenization unless an offset-map
+    # adaptation is implemented for that input.
+    repair_path = output_dir / f"{args.book_id}.quote_repairs.json"
+    if repair_path.is_file():
+        repair_log = json.loads(repair_path.read_text(encoding="utf-8"))
+        if repair_log.get("repairs"):
+            raise RuntimeError(
+                "This reference-offset experiment requires an empty quote repair log; "
+                "the current run inserted delimiter characters. See " + str(repair_path)
+            )
 
     entities = captured["entities"]
     assignments = captured["oracle_assignments"]
