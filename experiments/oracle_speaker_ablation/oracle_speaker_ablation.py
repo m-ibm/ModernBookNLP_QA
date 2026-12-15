@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+"""Predicted-speaker versus oracle-speaker LitBankCoref ablation.
+
+The ordinary entity and ModernBERT attribution stages run once. LitBankCoref
+then runs twice over identical source mentions, initial name clusters, gender
+estimates, and quote spans. The second pass replaces a reference-aligned quote's
+speaker mention pointer with one canonical, existing, unquoted PER mention.
+
+The maintained reference CSV is an oracle intervention, not independent gold.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import copy
+import csv
+import json
+import os
+import re
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+ROLE_PREFIXES = {
+    "mr", "mrs", "ms", "miss", "dr", "doctor", "professor", "prof",
+    "inspector", "detective", "senior", "chief", "commissar", "sergeant",
+    "officer", "captain", "lieutenant", "major", "colonel", "constable",
+    "marshal", "minister", "president", "judge", "sir", "dame", "lord",
+    "lady", "father", "mother", "uncle", "aunt",
+}
+GENERIC_LABELS = {
+    "person", "unknown", "anonymous", "unidentified", "speaker", "caller",
+    "man", "woman", "boy", "girl", "agent", "officer", "guard", "policeman",
+    "policewoman", "detective", "inspector", "soldier", "driver", "narrator",
+    "group", "crowd", "people", "they",
+}
+FIRST_PERSON = {"i", "me", "my", "mine", "myself"}
+
+
+def norm(value: Any) -> str:
+    value = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    return "".join(c for c in value if c.isalnum())
+
+
+def word_tokens(value: Any) -> list[str]:
+    value = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", value)
+
+
+def is_true(value: Any) -> bool:
+    return str(value or "").strip().casefold() in {"true", "1", "yes", "y"}
+
+
+def load_reference(path: Path) -> list[dict[str, Any]]:
+    required = {"Start Location", "End Location", "Is Quote", "Speaker", "identity_key"}
+    rows = []
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        missing = required - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"Reference CSV is missing columns: {sorted(missing)}")
+        for row_no, row in enumerate(reader, start=2):
+            if not is_true(row.get("Is Quote")):
+                continue
+            try:
+                start, end = int(row["Start Location"]), int(row["End Location"])
+            except (TypeError, ValueError):
+                continue
+            identity = str(row.get("identity_key") or "").strip()
+            if not identity or end <= start:
+                continue
+            rows.append({
+                "row_no": row_no,
+                "start": start,
+                "end": end,
+                "identity": identity,
+                "speaker": str(row.get("Speaker") or "").strip(),
+                "expected_speaker": str(row.get("expected_speaker") or "").strip(),
+                "chapter": str(row.get("chapter") or row.get("Chapter") or ""),
+            })
+    return rows
+
+
+def _identity_is_anonymous(identity: str, rows: list[dict[str, Any]]) -> bool:
+    key = norm(identity)
+    if not key or key.startswith(("anonymous", "unknown", "unidentified", "narrator")):
+        return True
+    return any(
+        norm(row.get("expected_speaker")) in {"anonymous", "unknown", "unidentified"}
+        for row in rows
+    )
+
+
+def build_identity_aliases(reference_rows: list[dict[str, Any]]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Create conservative data-derived aliases; ambiguous aliases are excluded."""
+    grouped: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for row in reference_rows:
+        grouped[row["identity"]].append(row)
+
+    aliases_by_identity: dict[str, set[str]] = collections.defaultdict(set)
+    alias_to_identities: dict[str, set[str]] = collections.defaultdict(set)
+
+    for identity, rows in grouped.items():
+        if _identity_is_anonymous(identity, rows):
+            continue
+        labels = {identity}
+        for row in rows:
+            if row["speaker"]:
+                labels.add(row["speaker"])
+            if row["expected_speaker"] and norm(row["expected_speaker"]) not in {
+                "anonymous", "unknown", "unidentified"
+            }:
+                labels.add(row["expected_speaker"])
+
+        for label in labels:
+            parts = word_tokens(label)
+            if not parts:
+                continue
+            variants = [parts]
+            stripped = list(parts)
+            while stripped and stripped[0] in ROLE_PREFIXES:
+                stripped.pop(0)
+            if stripped:
+                variants.append(stripped)
+            for index in range(1, max(1, len(stripped) - 1)):
+                if stripped[index:]:
+                    variants.append(stripped[index:])
+            for variant in variants:
+                alias = "".join(variant)
+                if len(alias) < 3 or alias in GENERIC_LABELS:
+                    continue
+                aliases_by_identity[identity].add(alias)
+                alias_to_identities[alias].add(identity)
+
+    return aliases_by_identity, alias_to_identities
+
+
+def entity_fields(entity: tuple[Any, ...]) -> tuple[int, int, str, str, str]:
+    start, end, category, text = entity
+    parts = str(category).split("_", 1)
+    prop = parts[0] if len(parts) == 2 else ""
+    ner_type = parts[-1]
+    return int(start), int(end), prop, ner_type, str(text)
+
+
+def build_quote_char_spans(tokens: list[Any], quotes: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    token_by_id = {int(token.token_id): token for token in tokens}
+    spans = []
+    for start, end in quotes:
+        start, end = int(start), int(end)
+        if start not in token_by_id or end not in token_by_id:
+            spans.append((-1, -1))
+        else:
+            spans.append((
+                int(token_by_id[start].startByte),
+                int(token_by_id[end].endByte),
+            ))
+    return spans
+
+
+def build_oracle_speaker_map(
+    tokens: list[Any],
+    entities: list[tuple[Any, ...]],
+    quotes: list[tuple[int, int]],
+    reference_rows: list[dict[str, Any]],
+    predicted_mentions: list[int | None],
+    min_overlap: float = 0.80,
+) -> tuple[list[int | None], list[dict[str, Any]], dict[str, Any]]:
+    aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
+
+    # Only existing, unquoted, non-pronominal PER mentions can be anchors.
+    anchors: dict[str, list[tuple[int, int, int, str]]] = collections.defaultdict(list)
+    for entity_index, entity in enumerate(entities):
+        start, end, prop, ner_type, text = entity_fields(entity)
+        if ner_type != "PER" or prop == "PRON":
+            continue
+        if start < 0 or end < start or end >= len(tokens):
+            continue
+        if bool(tokens[start].inQuote) or bool(tokens[end].inQuote):
+            continue
+        alias = norm(text)
+        identities = alias_to_identities.get(alias, set())
+        if len(identities) != 1:
+            continue
+        identity = next(iter(identities))
+        anchors[identity].append((
+            0 if prop == "PROP" else 1,
+            -len(alias),
+            start,
+            entity_index,
+            text,
+        ))
+
+    canonical_anchor: dict[str, int] = {}
+    anchor_text: dict[str, str] = {}
+    for identity, candidates in anchors.items():
+        candidates.sort()
+        _prop_rank, _length_rank, _start, entity_index, text = candidates[0]
+        canonical_anchor[identity] = int(entity_index)
+        anchor_text[identity] = str(text)
+
+    quote_spans = build_quote_char_spans(tokens, quotes)
+    oracle_mentions = list(predicted_mentions)
+    alignment_rows = []
+    counts = collections.Counter()
+
+    for quote_index, ((token_start, token_end), (char_start, char_end)) in enumerate(zip(quotes, quote_spans)):
+        quote_length = max(1, char_end - char_start)
+        qualifying = []
+        if char_start >= 0 and char_end > char_start:
+            for ref in reference_rows:
+                overlap = max(0, min(char_end, ref["end"]) - max(char_start, ref["start"]))
+                if not overlap:
+                    continue
+                quote_fraction = overlap / quote_length
+                ref_fraction = overlap / max(1, ref["end"] - ref["start"])
+                if quote_fraction >= min_overlap and ref_fraction >= min_overlap:
+                    qualifying.append((overlap, quote_fraction, ref_fraction, ref))
+
+        qualifying.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        selected = None
+        tied = False
+        if qualifying:
+            selected = qualifying[0][3]
+            if len(qualifying) > 1:
+                second = qualifying[1]
+                if second[0] == qualifying[0][0] and second[3]["identity"] != selected["identity"]:
+                    tied = True
+                    selected = None
+
+        baseline_mention = predicted_mentions[quote_index] if quote_index < len(predicted_mentions) else None
+        row = {
+            "quote_index": quote_index,
+            "quote_start_token": int(token_start),
+            "quote_end_token": int(token_end),
+            "quote_start_char": char_start,
+            "quote_end_char": char_end,
+            "reference_row": "",
+            "reference_identity": "",
+            "reference_speaker": "",
+            "chapter": "",
+            "reference_overlap_status": "unmatched",
+            "anchor_entity_index": "",
+            "anchor_entity_text": "",
+            "oracle_override": False,
+            "fallback_reason": "",
+            "baseline_entity_index": "" if baseline_mention is None else int(baseline_mention),
+        }
+
+        if tied:
+            row["reference_overlap_status"] = "ambiguous_reference_overlap"
+            row["fallback_reason"] = "ambiguous_reference_overlap"
+            counts["ambiguous_reference_overlap"] += 1
+        elif selected is None:
+            row["fallback_reason"] = "no_high_overlap_reference"
+            counts["no_high_overlap_reference"] += 1
+        else:
+            identity = selected["identity"]
+            row.update({
+                "reference_row": selected["row_no"],
+                "reference_identity": identity,
+                "reference_speaker": selected["speaker"],
+                "chapter": selected["chapter"],
+                "reference_overlap_status": "aligned",
+            })
+            counts["aligned_reference_quotes"] += 1
+            anchor = canonical_anchor.get(identity)
+            if anchor is None:
+                row["fallback_reason"] = "no_unambiguous_unquoted_PER_anchor"
+                counts["aligned_but_no_anchor"] += 1
+            else:
+                oracle_mentions[quote_index] = anchor
+                row.update({
+                    "anchor_entity_index": anchor,
+                    "anchor_entity_text": anchor_text[identity],
+                    "oracle_override": True,
+                })
+                counts["oracle_overrides"] += 1
+
+        alignment_rows.append(row)
+
+    summary = {
+        "reference_dialogue_rows": len(reference_rows),
+        "predicted_quotes": len(quotes),
+        "reference_identities": len(aliases_by_identity),
+        "reference_identities_with_anchor": len(canonical_anchor),
+        **dict(counts),
+        "override_coverage_all_quotes": counts["oracle_overrides"] / max(1, len(quotes)),
+        "override_coverage_aligned_quotes": counts["oracle_overrides"] / max(1, counts["aligned_reference_quotes"]),
+    }
+    return oracle_mentions, alignment_rows, summary
+
+
+def b3_metrics(gold: list[str], predicted: list[Any]) -> dict[str, Any]:
+    if len(gold) != len(predicted):
+        raise ValueError("Gold and predicted arrays must have equal length")
+    n = len(gold)
+    if not n:
+        return {"n": 0, "precision": 0.0, "recall": 0.0, "f1": 0.0}
+
+    pred_counts = collections.Counter()
+    gold_counts = collections.Counter()
+    intersections = collections.Counter()
+    normalized_predictions = []
+    for index, (gold_id, pred_id) in enumerate(zip(gold, predicted)):
+        pred_key = f"__ABSTAIN_{index}" if pred_id is None or str(pred_id) in {"", "None"} else str(pred_id)
+        normalized_predictions.append(pred_key)
+        pred_counts[pred_key] += 1
+        gold_counts[str(gold_id)] += 1
+        intersections[(pred_key, str(gold_id))] += 1
+
+    precision = recall = 0.0
+    for gold_id, pred_key in zip(gold, normalized_predictions):
+        same = intersections[(pred_key, str(gold_id))]
+        precision += same / pred_counts[pred_key]
+        recall += same / gold_counts[str(gold_id)]
+    precision /= n
+    recall /= n
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {"n": n, "precision": precision, "recall": recall, "f1": f1}
+
+
+def _speaker_for_quote(index: int, mentions: list[int | None], assignments: list[Any]) -> Any:
+    if index >= len(mentions) or mentions[index] is None:
+        return None
+    mention = int(mentions[index])
+    if mention < 0 or mention >= len(assignments):
+        return None
+    return assignments[mention]
+
+
+def calculate_metrics(
+    entities: list[tuple[Any, ...]],
+    quotes: list[tuple[int, int]],
+    alignment: list[dict[str, Any]],
+    baseline_mentions: list[int | None],
+    oracle_mentions: list[int | None],
+    baseline_assignments: list[Any],
+    oracle_assignments: list[Any],
+) -> dict[str, Any]:
+    aligned = [row for row in alignment if row["reference_overlap_status"] == "aligned"]
+    overridden = [row for row in aligned if row["oracle_override"]]
+
+    def quote_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        gold = [row["reference_identity"] for row in rows]
+        base = [_speaker_for_quote(int(row["quote_index"]), baseline_mentions, baseline_assignments) for row in rows]
+        oracle = [_speaker_for_quote(int(row["quote_index"]), oracle_mentions, oracle_assignments) for row in rows]
+        bm = b3_metrics(gold, base)
+        om = b3_metrics(gold, oracle)
+        return {"baseline": bm, "oracle": om, "delta_f1": om["f1"] - bm["f1"]}
+
+    # Assign each first-person mention to the smallest aligned quote containing it.
+    quote_owner: dict[int, int] = {}
+    for row in aligned:
+        qi = int(row["quote_index"])
+        start, end = quotes[qi]
+        for entity_index, entity in enumerate(entities):
+            ent_start, ent_end, prop, ner_type, text = entity_fields(entity)
+            if prop != "PRON" or ner_type != "PER" or norm(text) not in FIRST_PERSON:
+                continue
+            if ent_start < start or ent_end > end:
+                continue
+            previous = quote_owner.get(entity_index)
+            if previous is None or (end - start) < (quotes[previous][1] - quotes[previous][0]):
+                quote_owner[entity_index] = qi
+
+    fp_gold, fp_base, fp_oracle = [], [], []
+    aligned_by_q = {int(row["quote_index"]): row for row in aligned}
+    for entity_index, qi in quote_owner.items():
+        fp_gold.append(aligned_by_q[qi]["reference_identity"])
+        fp_base.append(baseline_assignments[entity_index])
+        fp_oracle.append(oracle_assignments[entity_index])
+    fp_base_metrics = b3_metrics(fp_gold, fp_base)
+    fp_oracle_metrics = b3_metrics(fp_gold, fp_oracle)
+
+    per_chapter = {}
+    for chapter in sorted({row["chapter"] for row in aligned}):
+        subset = [row for row in aligned if row["chapter"] == chapter]
+        per_chapter[chapter] = quote_metrics(subset)
+
+    return {
+        "quote_speaker_coreference": {
+            "all_aligned": quote_metrics(aligned),
+            "oracle_overridden": quote_metrics(overridden),
+        },
+        "first_person_pronouns_inside_aligned_quotes": {
+            "baseline": fp_base_metrics,
+            "oracle": fp_oracle_metrics,
+            "delta_f1": fp_oracle_metrics["f1"] - fp_base_metrics["f1"],
+        },
+        "per_chapter": per_chapter,
+    }
+
+
+def write_entities(path: Path, entities: list[tuple[Any, ...]], assignments: list[Any]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        writer.writerow(["COREF", "start_token", "end_token", "prop", "cat", "text"])
+        for assignment, entity in zip(assignments, entities):
+            start, end, category, text = entity
+            parts = str(category).split("_", 1)
+            writer.writerow([assignment, start, end, parts[0] if len(parts) == 2 else "", parts[-1], text])
+
+
+def write_quotes(
+    path: Path,
+    tokens: list[Any],
+    quotes: list[tuple[int, int]],
+    attributed: list[int | None],
+    entities: list[tuple[Any, ...]],
+    assignments: list[Any],
+) -> None:
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        writer.writerow(["quote_start", "quote_end", "mention_start", "mention_end", "mention_phrase", "char_id", "quote"])
+        for index, (start, end) in enumerate(quotes):
+            mention = attributed[index] if index < len(attributed) else None
+            if mention is None or not 0 <= int(mention) < len(entities):
+                mention_start = mention_end = phrase = speaker = ""
+            else:
+                mention_start, mention_end, _category, phrase = entities[int(mention)]
+                speaker = assignments[int(mention)]
+            text = " ".join(token.text for token in tokens[int(start):int(end) + 1])
+            writer.writerow([start, end, mention_start, mention_end, phrase, speaker, text])
+
+
+def write_alignment(path: Path, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        raise ValueError("No quote alignment rows to write")
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0]), extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _install_coref_hook(nlp: Any, reference_csv: Path) -> dict[str, Any]:
+    original_tag = nlp.litbank_coref.tag
+    captured: dict[str, Any] = {}
+
+    def wrapped_tag(tokens, entities, refs, genders, predicted_mentions, quotes):
+        if captured:
+            raise RuntimeError("Unexpected second call to the coreference hook")
+        raw_entities = copy.deepcopy(entities)
+        raw_refs = copy.deepcopy(refs)
+        raw_genders = copy.deepcopy(genders)
+        baseline_mentions = list(predicted_mentions)
+        baseline_assignments = original_tag(
+            tokens, entities, refs, genders, baseline_mentions, quotes
+        )
+
+        reference_rows = load_reference(reference_csv)
+        oracle_mentions, alignment, alignment_summary = build_oracle_speaker_map(
+            tokens, raw_entities, quotes, reference_rows, baseline_mentions
+        )
+        oracle_entities = copy.deepcopy(raw_entities)
+        oracle_refs = copy.deepcopy(raw_refs)
+        oracle_genders_input = copy.deepcopy(raw_genders)
+        oracle_assignments = original_tag(
+            tokens, oracle_entities, oracle_refs, oracle_genders_input,
+            oracle_mentions, quotes
+        )
+
+        from booknlp.english.gender_inference_model_1 import GenderEM
+        gender_model = GenderEM(
+            tokens=tokens,
+            entities=oracle_entities,
+            refs=oracle_refs,
+            genders=nlp.gender_cats,
+            hyperparameterFile=nlp.gender_hyperparameterFile,
+        )
+        oracle_genders = gender_model.update_gender_from_coref(
+            copy.deepcopy(raw_genders), oracle_entities, oracle_assignments
+        )
+
+        metrics = calculate_metrics(
+            raw_entities, quotes, alignment, baseline_mentions, oracle_mentions,
+            baseline_assignments, oracle_assignments
+        )
+        captured.update({
+            "tokens": tokens,
+            "entities": raw_entities,
+            "quotes": list(quotes),
+            "baseline_mentions": baseline_mentions,
+            "oracle_mentions": oracle_mentions,
+            "baseline_assignments": list(baseline_assignments),
+            "oracle_assignments": list(oracle_assignments),
+            "oracle_genders": oracle_genders,
+            "alignment": alignment,
+            "alignment_summary": alignment_summary,
+            "metrics": metrics,
+        })
+        return baseline_assignments
+
+    # Functions assigned to an instance attribute are not descriptor-bound.
+    nlp.litbank_coref.tag = wrapped_tag
+    return captured
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--reference-csv", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--book-id", default="Book")
+    parser.add_argument("--model", choices=["big", "small"], default="big")
+    parser.add_argument("--model-path", type=Path, default=Path.home() / "booknlp_models")
+    parser.add_argument("--spacy-model", default="en_core_web_sm")
+    parser.add_argument("--direct-qa", action="store_true")
+    parser.add_argument("--allow-non-pronominal-coref", action="store_true")
+    args = parser.parse_args()
+
+    source = args.source.expanduser().resolve()
+    reference_csv = args.reference_csv.expanduser().resolve()
+    output_dir = args.output_dir.expanduser().resolve()
+    if not source.is_file() or not reference_csv.is_file():
+        raise FileNotFoundError("Source text or reference CSV does not exist")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    from booknlp.english.english_booknlp import EnglishBookNLP
+    from booknlp.english.litbank_quote import QuoteTagger
+    if not callable(getattr(QuoteTagger(), "repair_text", None)):
+        raise RuntimeError(
+            "PR #14 code is required: QuoteTagger.repair_text was not found. "
+            "Checkout fix/generic-quote-extraction or run after PR #14 is merged."
+        )
+
+    model_params = {
+        "pipeline": "entity,quote,coref",
+        "model": args.model,
+        "model_path": str(args.model_path.expanduser().resolve()),
+        "spacy_model": args.spacy_model,
+        "modern_qa": True,
+        "direct_qa": bool(args.direct_qa),
+        "pronominalCorefOnly": not args.allow_non_pronominal_coref,
+    }
+    nlp = EnglishBookNLP(model_params)
+    captured = _install_coref_hook(nlp, reference_csv)
+
+    # BookNLP writes diagnostic pickles into ./examples; isolate those files.
+    runtime_dir = output_dir / ".oracle_runtime"
+    (runtime_dir / "examples").mkdir(parents=True, exist_ok=True)
+    previous_cwd = Path.cwd()
+    try:
+        os.chdir(runtime_dir)
+        nlp.process(str(source), str(output_dir), args.book_id)
+    finally:
+        os.chdir(previous_cwd)
+
+    if not captured:
+        raise RuntimeError("Coreference hook was not called; check the pipeline configuration")
+
+    entities = captured["entities"]
+    assignments = captured["oracle_assignments"]
+    tokens = captured["tokens"]
+    quotes = captured["quotes"]
+    oracle_mentions = captured["oracle_mentions"]
+
+    write_entities(output_dir / f"{args.book_id}.oracle.entities", entities, assignments)
+    write_quotes(
+        output_dir / f"{args.book_id}.oracle.quotes", tokens, quotes,
+        oracle_mentions, entities, assignments
+    )
+    oracle_book = nlp.get_syntax(tokens, entities, assignments, captured["oracle_genders"])
+    (output_dir / f"{args.book_id}.oracle.book").write_text(
+        json.dumps(oracle_book, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    write_alignment(output_dir / "oracle_speaker_alignment.csv", captured["alignment"])
+
+    summary = {
+        "experiment": "oracle-speaker coreference ablation",
+        "baseline": "PR #14 quote parser, ordinary ModernBERT joint QA, ordinary LitBankCoref",
+        "oracle": "same mentions, spans, initial clusters and model; reference-aligned quotes point to one canonical existing unquoted PER mention",
+        "configuration": model_params,
+        "alignment": captured["alignment_summary"],
+        "metrics": captured["metrics"],
+        "limitations": [
+            "The project-maintained reference CSV is not independently adjudicated gold.",
+            "The oracle intervenes only at the quote-to-speaker mention pointer; it does not retrain or alter ModernBERT.",
+            "Quotes without a reliable reference match or safe PER anchor retain the predicted pointer.",
+            "The oracle may point to a canonical mention anywhere in the book. This is an upper-bound diagnostic, not a deployable local candidate retriever.",
+            "Both coreference passes use the same raw entity mentions, initial name-resolution assignments, quote boundaries, model weights and settings.",
+            "COREF 0 is the narrator identity, not UNKNOWN.",
+        ],
+    }
+    (output_dir / "oracle_speaker_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    q_all = captured["metrics"]["quote_speaker_coreference"]["all_aligned"]
+    q_oracle = captured["metrics"]["quote_speaker_coreference"]["oracle_overridden"]
+    fp = captured["metrics"]["first_person_pronouns_inside_aligned_quotes"]
+    report = [
+        "# Oracle-speaker coreference ablation",
+        "",
+        f"- Predicted quotes: {captured['alignment_summary']['predicted_quotes']:,}",
+        f"- Reference dialogue rows: {captured['alignment_summary']['reference_dialogue_rows']:,}",
+        f"- Aligned reference quotes: {captured['alignment_summary'].get('aligned_reference_quotes', 0):,}",
+        f"- Oracle overrides: {captured['alignment_summary'].get('oracle_overrides', 0):,}",
+        f"- Aligned quotes without safe anchor: {captured['alignment_summary'].get('aligned_but_no_anchor', 0):,}",
+        "",
+        "## Quote-speaker coreference (B-cubed)",
+        "",
+        "| Subset | n | Baseline F1 | Oracle F1 | Delta (pp) |",
+        "|---|---:|---:|---:|---:|",
+        f"| All aligned | {q_all['baseline']['n']} | {100*q_all['baseline']['f1']:.2f}% | {100*q_all['oracle']['f1']:.2f}% | {100*q_all['delta_f1']:+.2f} |",
+        f"| Oracle-overridden | {q_oracle['baseline']['n']} | {100*q_oracle['baseline']['f1']:.2f}% | {100*q_oracle['oracle']['f1']:.2f}% | {100*q_oracle['delta_f1']:+.2f} |",
+        "",
+        "## First-person pronouns inside aligned quotes",
+        "",
+        f"- Mention count: {fp['baseline']['n']}",
+        f"- Baseline B-cubed F1: {100*fp['baseline']['f1']:.2f}%",
+        f"- Oracle B-cubed F1: {100*fp['oracle']['f1']:.2f}%",
+        f"- Delta: {100*fp['delta_f1']:+.2f} percentage points",
+        "",
+        "The standard Book.entities / Book.quotes / Book.book files are the predicted-speaker baseline. The Book.oracle.* files contain the oracle coreference pass. See oracle_speaker_alignment.csv for each quote's anchor or fallback reason.",
+    ]
+    (output_dir / "oracle_speaker_report.md").write_text("\n".join(report) + "\n", encoding="utf-8")
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(f"Results: {output_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
