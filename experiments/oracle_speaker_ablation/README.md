@@ -60,7 +60,7 @@ The end-to-end run needs the regular ModernBookNLP dependencies, local
 BookNLP checkpoints, and ModernBERT weights. The runner checks that
 QuoteTagger.repair_text exists so it cannot silently run with the old parser.
 
-The report gives coverage separately from accuracy. B-cubed scores are
+The report gives coverage separately from accuracy. Reference spans are character offsets into the unmodified source. If PR #14 inserts any delimiter during quote repair, the runner stops rather than silently comparing offsets in different text versions. The supplied The City & The City rerun has an empty repair log. B-cubed scores are
 calculated only on reference-aligned quote spans; first-person diagnostics
 include I/me/my/mine/myself mentions inside those aligned quotes. Results from
 one book are diagnostic and do not establish cross-book generalization.
