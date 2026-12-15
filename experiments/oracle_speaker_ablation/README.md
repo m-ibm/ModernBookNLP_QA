@@ -34,9 +34,28 @@ Defaults: big BookNLP checkpoints, en_core_web_sm, ModernBookNLP joint QA
 are expected under ~/booknlp_models; use --model-path to override.
 
 Optional settings:
-- --direct-qa uses the separate direct-QA checkpoint as a separate ablation.
-- --allow-non-pronominal-coref changes the coreference setting; do not use it
+- `--direct-qa` uses the separate direct-QA checkpoint as a separate ablation.
+- `--min-speaker-probability` abstains when the strongest eligible candidate's
+  softmax probability is below the supplied value (0–1).
+- `--min-speaker-margin` abstains when the top-1 minus top-2 candidate
+  probability is below the supplied value (0–1).
+- `--allow-non-pronominal-coref` changes the coreference setting; do not use it
   when comparing against the default run.
+
+Both confidence thresholds default to `0.0`, preserving the existing
+best-candidate behavior. A single-candidate context has a probability margin
+of `0.0`: its softmax probability of 1.0 is mechanical and does not establish
+that the model distinguished it from a competitor. Configure a positive
+minimum margin to abstain on such cases. When a gate rejects a candidate,
+the speaker pointer is `None`; this means low-confidence abstention, not a
+learned UNKNOWN/absent-speaker prediction.
+
+The probabilities and margins are relative to the candidate set in the winning
+context window; they are not calibrated probabilities of true speaker identity.
+Use the existing `MODERNBOOKNLP_QA_AUDIT` JSONL export (now including top-2,
+margin, candidate count, configured thresholds, final pointer, and abstention
+reason) to inspect the score distributions before selecting thresholds. Do not
+hard-code thresholds for one novel.
 
 ## Outputs
 
@@ -64,3 +83,11 @@ The report gives coverage separately from accuracy. Reference spans are characte
 calculated only on reference-aligned quote spans; first-person diagnostics
 include I/me/my/mine/myself mentions inside those aligned quotes. Results from
 one book are diagnostic and do not establish cross-book generalization.
+
+The oracle alias matcher includes unique individual name components (including
+given names) as well as full names and suffixes. An individual component is a
+valid anchor only when it maps to exactly one reference identity; shared names
+and surnames remain ambiguous. Regression tests cover unique and shared
+components. The follow-on run should audit all remaining no-anchor aligned
+quotes after these matcher and pointer changes; the current experiment update
+does not pre-audit or pre-classify that remaining set.

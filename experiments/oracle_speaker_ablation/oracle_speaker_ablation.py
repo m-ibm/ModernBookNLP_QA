@@ -118,16 +118,27 @@ def build_identity_aliases(reference_rows: list[dict[str, Any]]) -> tuple[dict[s
             parts = word_tokens(label)
             if not parts:
                 continue
+
             variants = [parts]
             stripped = list(parts)
             while stripped and stripped[0] in ROLE_PREFIXES:
                 stripped.pop(0)
             if stripped:
                 variants.append(stripped)
-            for index in range(1, len(stripped)):
-                if stripped[index:]:
-                    variants.append(stripped[index:])
-            for variant in variants:
+
+                # A speaker may be mentioned by a given name alone ("Taskin")
+                # or by another individual name component. Add all components;
+                # alias_to_identities below records collisions so the anchor
+                # selector can use a component only when it is unique.
+                variants.extend([[component] for component in stripped])
+
+                # Retain surname and multi-token suffix variants.
+                for index in range(1, len(stripped)):
+                    if stripped[index:]:
+                        variants.append(stripped[index:])
+
+            # Preserve deterministic insertion order while removing duplicates.
+            for variant in dict.fromkeys(tuple(value) for value in variants):
                 alias = "".join(variant)
                 if len(alias) < 3 or alias in GENERIC_LABELS:
                     continue
@@ -513,6 +524,18 @@ def main() -> int:
     parser.add_argument("--model-path", type=Path, default=Path.home() / "booknlp_models")
     parser.add_argument("--spacy-model", default="en_core_web_sm")
     parser.add_argument("--direct-qa", action="store_true")
+    parser.add_argument(
+        "--min-speaker-probability",
+        type=float,
+        default=0.0,
+        help="Minimum top-candidate softmax probability; 0 disables this gate.",
+    )
+    parser.add_argument(
+        "--min-speaker-margin",
+        type=float,
+        default=0.0,
+        help="Minimum top1-vs-top2 probability margin; 0 disables this gate.",
+    )
     parser.add_argument("--allow-non-pronominal-coref", action="store_true")
     args = parser.parse_args()
 
@@ -538,6 +561,8 @@ def main() -> int:
         "spacy_model": args.spacy_model,
         "modern_qa": True,
         "direct_qa": bool(args.direct_qa),
+        "modern_qa_min_speaker_probability": args.min_speaker_probability,
+        "modern_qa_min_speaker_margin": args.min_speaker_margin,
         "pronominalCorefOnly": not args.allow_non_pronominal_coref,
     }
     nlp = EnglishBookNLP(model_params)

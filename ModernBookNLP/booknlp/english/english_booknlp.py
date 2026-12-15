@@ -163,7 +163,15 @@ class EnglishBookNLP:
 
             if self.doQuoteAttrib:
                 if model_params['modern_qa'] : 
-                    self.quote_attrib=GraphQuotationAttribution(is_direct=model_params['direct_qa'])
+                    self.quote_attrib=GraphQuotationAttribution(
+                        is_direct=model_params['direct_qa'],
+                        min_speaker_probability=model_params.get(
+                            "modern_qa_min_speaker_probability", 0.0
+                        ),
+                        min_speaker_margin=model_params.get(
+                            "modern_qa_min_speaker_margin", 0.0
+                        ),
+                    )
                 else : 
                     self.quote_attrib=QuotationAttribution(self.quoteAttribModel)
             
