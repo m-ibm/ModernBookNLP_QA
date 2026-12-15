@@ -69,11 +69,17 @@ COREF 0 is treated as a valid narrator identity, never as UNKNOWN.
 
 ## Validation and interpretation
 
-Run helper tests without initializing neural models:
+Run the oracle experiment's model-independent tests without initializing neural models:
 
     PYTHONPATH=experiments/oracle_speaker_ablation \
       python -m unittest discover \
       -s experiments/oracle_speaker_ablation -p 'test_*.py' -v
+
+Run the confidence-gate tests without loading PyTorch or ModernBERT:
+
+    PYTHONPATH=ModernBookNLP \
+      python -m unittest discover \
+      -s tests -p 'test_speaker_pointer_confidence.py' -v
 
 The end-to-end run needs the regular ModernBookNLP dependencies, local
 BookNLP checkpoints, and ModernBERT weights. The runner checks that

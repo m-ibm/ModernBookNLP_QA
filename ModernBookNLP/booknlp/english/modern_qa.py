@@ -568,9 +568,6 @@ class GraphQuotationAttribution:
                                     "candidates": candidates,
                                 })
 
-                            if mg is None or mg < 0:
-                                continue  # top choice was a virtual/placeholder mention -> no speaker
-
                             if mg is None or mg < 0 or mg >= len(entities):
                                 continue  # no usable mention pointer in this context
 
