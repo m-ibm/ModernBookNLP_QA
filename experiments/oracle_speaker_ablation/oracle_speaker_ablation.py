@@ -124,7 +124,7 @@ def build_identity_aliases(reference_rows: list[dict[str, Any]]) -> tuple[dict[s
                 stripped.pop(0)
             if stripped:
                 variants.append(stripped)
-            for index in range(1, max(1, len(stripped) - 1)):
+            for index in range(1, len(stripped)):
                 if stripped[index:]:
                     variants.append(stripped[index:])
             for variant in variants:
@@ -171,7 +171,7 @@ def build_oracle_speaker_map(
     aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
 
     # Only existing, unquoted, non-pronominal PER mentions can be anchors.
-    anchors: dict[str, list[tuple[int, int, int, str]]] = collections.defaultdict(list)
+    anchors: dict[str, list[tuple[int, int, int, int, str]]] = collections.defaultdict(list)
     for entity_index, entity in enumerate(entities):
         start, end, prop, ner_type, text = entity_fields(entity)
         if ner_type != "PER" or prop == "PRON":
