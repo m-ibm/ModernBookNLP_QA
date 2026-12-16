@@ -1068,7 +1068,7 @@ def apply_conservative_vocative_turn_state(
         previous_text = " ".join(
             str(_token_attr(tokens[index], "text", default=""))
             for index in range(prev_start, prev_end + 1)
-        ).rstrip().rstrip("\\\\"”’")
+        ).rstrip().rstrip('"”’')
         if not previous_text.endswith("?"):
             event["reason"] = "previous_quote_not_a_question"
             audit.append(event)
