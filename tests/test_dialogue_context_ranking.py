@@ -1,7 +1,10 @@
 import unittest
 from types import SimpleNamespace
 
-from booknlp.english.dialogue_context_ranking import candidate_dialogue_features
+from booknlp.english.dialogue_context_ranking import (
+    build_quote_position_index,
+    candidate_dialogue_features,
+)
 
 
 def make_tokens(size):
@@ -16,6 +19,21 @@ def make_tokens(size):
 
 
 class DialogueContextRankingTests(unittest.TestCase):
+    def test_precomputed_quote_index_matches_default_linkage(self):
+        tokens = make_tokens(16)
+        tokens[8].dephead = 10
+        tokens[8].deprel = "nsubj"
+        tokens[10].lemma = "say"
+        tokens[10].pos = "VERB"
+        quotes = [(4, 5), (12, 13)]
+        entities = [(8, 8, "PROP_PER", "Corwi")]
+        index = build_quote_position_index(quotes)
+        ordinary = candidate_dialogue_features(1, 0, quotes, entities, tokens)
+        indexed = candidate_dialogue_features(
+            1, 0, quotes, entities, tokens, quote_position_index=index
+        )
+        self.assertEqual(ordinary, indexed)
+
     def test_prior_unquoted_per_mention_gets_small_positive_bias(self):
         tokens = make_tokens(12)
         quotes = [(5, 6)]
