@@ -106,6 +106,7 @@ class OracleSpeakerTests(unittest.TestCase):
         entities = [
             (1, 1, "PROP_PER", "Taskin"),
             (6, 6, "NOM_PER", "the inspector"),
+            (3, 3, "NOM_LOC", "the station"),  # excluded: not a person
             (9, 9, "PROP_PER", "Faraway"),
         ]
         quotes = [(4, 5)]
@@ -132,6 +133,9 @@ class OracleSpeakerTests(unittest.TestCase):
         self.assertEqual(quote_count, 1)
         self.assertEqual(row_count, 2)
         self.assertEqual({row["candidate_text"] for row in rows}, {"Taskin", "the inspector"})
+        potential = {row["candidate_text"]: row["candidate_is_potential_speaker"] for row in rows}
+        self.assertTrue(potential["Taskin"])
+        self.assertFalse(potential["the inspector"])  # post-quote, no reporting-verb link
         self.assertEqual({row["reference_identity"] for row in rows}, {"Taskin Cerush"})
         self.assertEqual({row["quote_text"] for row in rows}, {"t4 t5"})
 
