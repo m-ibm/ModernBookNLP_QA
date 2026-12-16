@@ -39,6 +39,10 @@ Optional settings:
   softmax probability is below the supplied value (0–1).
 - `--min-speaker-margin` abstains when the top-1 minus top-2 candidate
   probability is below the supplied value (0–1).
+- `--speaker-ranking-mode dialogue_context` adds deterministic dialogue features
+  to candidate logits; `model` (the default) preserves original ModernBERT ranking.
+- `--threshold-grid` evaluates multiple confidence policies after one ModernBERT
+  pass; details below.
 - `--allow-non-pronominal-coref` changes the coreference setting; do not use it
   when comparing against the default run.
 
@@ -57,13 +61,40 @@ margin, candidate count, configured thresholds, final pointer, and abstention
 reason) to inspect the score distributions before selecting thresholds. Do not
 hard-code thresholds for one novel.
 
+### Evaluate confidence thresholds in one attribution run
+
+Use the following from the repository root (with your usual source/reference
+paths). Leave the two individual threshold flags unset when using the grid:
+
+    python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+      --source "/path/to/Chapter_Book.txt" \
+      --reference-csv "/path/to/book(5).csv" \
+      --output-dir Working_files/threshold_grid_model \
+      --threshold-grid "0:0,0.20:0.05,0.30:0.10,0.40:0.15,0.50:0.20,0.60:0.25"
+
+This performs ModernBERT attribution once at zero thresholds, then re-runs
+LitBankCoref on deep copies of the same mentions for each threshold pair. It
+writes `speaker_pointer_threshold_grid.csv`, with pointer coverage/abstention,
+quote-speaker B-cubed F1, first-person pronoun B-cubed F1, and changes from the
+unthresholded run. The `0:0` row is the no-abstention comparison. The CSV is
+specific to the current ranking mode and model outputs.
+
+Start with a modest grid and inspect the precision/coverage trade-off. Do not
+assume the largest thresholds are best: abstention may protect precision but
+can split coreference chains and reduce recall. Pick thresholds on a held-out
+book or held-out chapters, not by optimizing this one book alone.
+
 ## Outputs
 
 - Book.entities, Book.quotes, Book.book: ordinary predicted-speaker baseline.
 - Book.oracle.entities, Book.oracle.quotes, Book.oracle.book: oracle pass.
 - oracle_speaker_alignment.csv: quote-level alignment, anchor and fallback.
 - no_anchor_quote_audit.csv: every remaining aligned no-anchor quote, its
-  baseline pointer, and nearby PER/NOM candidate mentions for manual review.
+  baseline pointer, and nearby non-pronominal PER mentions for manual review.
+  Non-PER categories are excluded. Each row marks whether the mention is prior
+  and unquoted, appears inside dialogue, or is linked to this quote by a local
+  speech-reporting verb. An unrelated future introduction is not marked as a
+  potential speaker.
 - oracle_speaker_summary.json: machine-readable metrics and configuration.
 - oracle_speaker_report.md: concise results.
 
@@ -83,6 +114,10 @@ Run the confidence-gate tests without loading PyTorch or ModernBERT:
       python -m unittest discover \
       -s tests -p 'test_speaker_pointer_confidence.py' -v
 
+    PYTHONPATH=ModernBookNLP \
+      python -m unittest discover \
+      -s tests -p 'test_dialogue_context_ranking.py' -v
+
 The end-to-end run needs the regular ModernBookNLP dependencies, local
 BookNLP checkpoints, and ModernBERT weights. The runner checks that
 QuoteTagger.repair_text exists so it cannot silently run with the old parser.
@@ -101,7 +136,37 @@ components.
 Every run now creates `no_anchor_quote_audit.csv` after the corrected matcher
 has been applied. It contains each remaining aligned quote with no safe anchor,
 its reference identity/speaker, baseline attribution pointer, and nearby
-non-pronominal PER/NOM mentions within 250 tokens by default (configurable via
-`--no-anchor-context-tokens`). Each nearby mention is a separate row. Quotes
-with no nearby candidate still receive a placeholder row. This is an audit
-export only: it does not infer new anchors or label the unresolved cases.
+non-pronominal PER mentions within 250 tokens by default (configurable via
+`--no-anchor-context-tokens`). Each nearby mention is a separate row. Candidate
+position, unquoted status, and local reporting-verb linkage are recorded.
+Unrelated post-quote introductions and mentions inside dialogue are not marked
+as potential speakers. Quotes with no nearby PER mention still receive a
+placeholder row. This remains a diagnostic export rather than an automatic
+speaker decision.
+
+### Dialogue-context ranking ablation
+
+The opt-in `dialogue_context` ranking mode adds an interpretable adjustment to
+the ModernBERT candidate logits:
+- a small positive prior for previously introduced, unquoted PER mentions;
+- a stronger positive score when a mention is syntactically the subject of a
+  local speech-reporting verb (for example, a post-quote tag such as
+  `“What do you want?” a woman asked`) and that verb is closest to this quote;
+- penalties for quoted mentions, pronouns, and unrelated candidates introduced
+  after the target quote.
+
+It does not change candidate generation or model weights. Context features and
+the original model logit are included in the optional QA JSONL audit. Use a
+separate output directory for comparison:
+
+    python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+      --source "/path/to/Chapter_Book.txt" \
+      --reference-csv "/path/to/book(5).csv" \
+      --output-dir Working_files/dialogue_context_ranking \
+      --speaker-ranking-mode dialogue_context
+
+For a fair comparison, first run the same command without the ranking flag
+(or specify `--speaker-ranking-mode model`). Then compare baseline attribution
+and oracle-assisted diagnostics. The confidence threshold grid can also be
+combined with either ranking mode, but do not mix results across modes when
+choosing confidence thresholds.
