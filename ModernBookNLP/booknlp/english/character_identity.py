@@ -246,6 +246,99 @@ def build_character_identity_registry(
     return CharacterIdentityRegistry(identities, identity_by_mention)
 
 
+def build_global_character_anchor_scores(
+    registry: CharacterIdentityRegistry,
+    embedding_audit: Sequence[Mapping[str, Any]],
+    identity_scorer,
+) -> dict[int, dict[int, dict[str, dict[str, Any]]]]:
+    """Score each established identity's canonical anchor against each quote.
+
+    Quote representations come from the quote's ModernBERT context. Canonical
+    anchor representations are retrieved from whichever context contains that
+    anchor mention, allowing Tier B to include remote/global character anchors.
+    If the same anchor was encoded in multiple overlapping contexts, retain its
+    highest pair score and record the winning representation context.
+    """
+    quote_vectors: dict[tuple[int, int], Any] = {}
+    anchor_vectors: dict[int, list[tuple[int, Any]]] = defaultdict(list)
+
+    for record in embedding_audit:
+        context_index = record.get("context_graph_index")
+        if context_index is None:
+            continue
+        context_index = int(context_index)
+        for quote_index, vector in zip(
+            record.get("quote_indices", []),
+            record.get("quote_embeddings", []),
+        ):
+            if quote_index is not None:
+                quote_vectors[(int(quote_index), context_index)] = vector
+        for mention_index, vector in zip(
+            record.get("mention_indices", []),
+            record.get("mention_embeddings", []),
+        ):
+            if mention_index is not None:
+                anchor_vectors[int(mention_index)].append((context_index, vector))
+
+    established = [
+        identity for identity in registry.identities.values()
+        if identity.is_established
+        and not identity.is_narrator
+        and identity.canonical_mention_index is not None
+    ]
+
+    results: dict[int, dict[int, dict[str, dict[str, Any]]]] = defaultdict(dict)
+    quote_contexts: dict[int, list[tuple[int, Any]]] = defaultdict(list)
+    for (quote_index, context_index), vector in quote_vectors.items():
+        quote_contexts[quote_index].append((context_index, vector))
+
+    for quote_index, contexts in quote_contexts.items():
+        for context_index, quote_vector in contexts:
+            identity_ids: list[str] = []
+            anchor_contexts: list[int] = []
+            quote_batch: list[Any] = []
+            anchor_batch: list[Any] = []
+            for identity in established:
+                mention_index = int(identity.canonical_mention_index)
+                representations = anchor_vectors.get(mention_index, [])
+                for anchor_context, anchor_vector in representations:
+                    identity_ids.append(identity.identity_id)
+                    anchor_contexts.append(int(anchor_context))
+                    quote_batch.append(quote_vector)
+                    anchor_batch.append(anchor_vector)
+
+            scored = identity_scorer(quote_batch, anchor_batch) if quote_batch else []
+            if len(scored) != len(identity_ids):
+                raise ValueError(
+                    "identity_scorer returned a different number of scores "
+                    f"({len(scored)} != {len(identity_ids)})"
+                )
+
+            best: dict[str, dict[str, Any]] = {}
+            for identity_id, anchor_context, score in zip(
+                identity_ids, anchor_contexts, scored
+            ):
+                current = best.get(identity_id)
+                if current is None or float(score) > current["raw_score"]:
+                    identity = registry.identities[identity_id]
+                    best[identity_id] = {
+                        "identity_id": identity_id,
+                        "identity_label": identity.label,
+                        "canonical_mention_index": identity.canonical_mention_index,
+                        "raw_score": float(score),
+                        "anchor_embedding_context_index": anchor_context,
+                        "anchor_embedding_representations_considered": sum(
+                            1 for candidate in anchor_vectors.get(
+                                int(identity.canonical_mention_index), []
+                            )
+                        ),
+                        "score_source": "cross_context_canonical_anchor",
+                    }
+            results[quote_index][context_index] = best
+
+    return dict(results)
+
+
 def candidate_metadata(
     quote_index: int,
     mention_index: int,
