@@ -724,7 +724,10 @@ def _install_coref_hook(
 
             # Build identities with no predicted speaker pointer. This avoids
             # using the same quote's first-person speaker link as evidence for
-            # the identity that will be used to re-score that quote.
+            # the identity that will be used to re-score that quote. Also skip
+            # NameCoref's final identical-NOM-string merge: "the boss" in two
+            # scenes must not become one character solely because the surface
+            # phrase repeats; the neural coreference evidence must support it.
             identity_entities = copy.deepcopy(raw_entities)
             identity_refs = copy.deepcopy(raw_refs)
             identity_genders = copy.deepcopy(raw_genders)
@@ -1224,8 +1227,13 @@ def main() -> int:
             json.dumps(
                 {
                     "identity_bootstrap": (
-                        "LitBankCoref with all quote speaker pointers set to None "
-                        "and pronominalCorefOnly=False"
+                        "LitBankCoref with all quote speaker pointers set to None, "
+                        "pronominalCorefOnly=False, and cluster_identical_nominals=False"
+                    ),
+                    "identical_nominal_string_merge": (
+                        "disabled for neutral bootstrap and identity variants; "
+                        "the neural coreference assignment must support grouping "
+                        "repeated descriptions such as 'the boss'"
                     ),
                     "registry": captured["character_identity_registry"],
                     "neutral_coreference_assignments": captured[
@@ -1457,7 +1465,8 @@ def main() -> int:
         "character_identity_experiments": {
             "enabled": bool(args.character_identity_experiments),
             "identity_bootstrap": (
-                "speaker-neutral LitBankCoref pass with pronominalCorefOnly=False"
+                "speaker-neutral LitBankCoref pass with pronominalCorefOnly=False "
+                "and cluster_identical_nominals=False"
                 if args.character_identity_experiments else None
             ),
             "local_radius_tokens": (
