@@ -1017,34 +1017,61 @@ def apply_conservative_vocative_turn_state(
     quote_audits: Sequence[Mapping[str, Any]] | None = None,
     max_gap_tokens: int = 40,
 ) -> tuple[list[int | None], list[dict[str, Any]]]:
-    """Fill only unresolved quotes when an explicit vocative identifies a reply.
+    """Fill unresolved replies only when an explicit vocative identifies them.
 
     Conditions are deliberately strict: the previous quote must be attributed,
-    end in a question mark, contain exactly one linked PERSON vocative naming
-    a different established identity, and the current quote must immediately
+    end in a question mark, contain exactly one linked PERSON vocative naming a
+    different established identity, and the current quote must immediately
     follow within a short token gap. Existing speaker predictions are never
-    replaced. A vocative is interpreted as the addressee, not as the speaker
-    of the quote containing it.
+    replaced. Every unresolved quote considered is logged, including reasons
+    for abstaining. A vocative is an addressee, not the speaker of its own quote.
     """
     result = list(predictions)
     audit: list[dict[str, Any]] = []
     for quote_index in range(1, min(len(result), len(quotes))):
         if result[quote_index] is not None:
             continue
-        previous_speaker = registry.identity_for_mention(result[quote_index - 1])
-        if previous_speaker is None or previous_speaker.is_narrator:
+
+        event: dict[str, Any] = {
+            "quote_index": quote_index,
+            "previous_quote_index": quote_index - 1,
+            "applied": False,
+        }
+
+        previous_mention = result[quote_index - 1]
+        previous_speaker = (
+            registry.identity_for_mention(previous_mention)
+            if previous_mention is not None else None
+        )
+        if previous_speaker is None:
+            event["reason"] = "previous_quote_speaker_unresolved"
+            audit.append(event)
+            continue
+        if previous_speaker.is_narrator:
+            event["previous_speaker_identity_id"] = previous_speaker.identity_id
+            event["reason"] = "previous_quote_speaker_is_narrator"
+            audit.append(event)
             continue
 
         prev_start, prev_end = map(int, quotes[quote_index - 1])
         cur_start, _cur_end = map(int, quotes[quote_index])
         gap = cur_start - prev_end - 1
+        event.update({
+            "previous_speaker_identity_id": previous_speaker.identity_id,
+            "inter_quote_gap_tokens": gap,
+        })
         if gap < 0 or gap > max_gap_tokens:
+            event["reason"] = "inter_quote_gap_outside_limit"
+            audit.append(event)
             continue
+
         previous_text = " ".join(
             str(_token_attr(tokens[index], "text", default=""))
             for index in range(prev_start, prev_end + 1)
-        ).rstrip().rstrip("\\\"”’")
+        ).rstrip().rstrip("\\\\"”’")
         if not previous_text.endswith("?"):
+            event["reason"] = "previous_quote_not_a_question"
+            audit.append(event)
             continue
 
         vocative_ids: dict[str, dict[str, Any]] = {}
@@ -1080,9 +1107,16 @@ def apply_conservative_vocative_turn_state(
                 "vocative_token_indices": vocative_tokens,
             }
 
-        # Multiple possible addressees make the response speaker ambiguous.
-        if len(vocative_ids) != 1:
+        if not vocative_ids:
+            event["reason"] = "no_distinct_established_vocative_addressee"
+            audit.append(event)
             continue
+        if len(vocative_ids) != 1:
+            event["reason"] = "multiple_possible_vocative_addressees"
+            event["possible_addressee_identity_ids"] = sorted(vocative_ids)
+            audit.append(event)
+            continue
+
         addressee = next(iter(vocative_ids.values()))
         identity = registry.identities[addressee["identity_id"]]
         anchor = identity.canonical_mention_index
@@ -1091,26 +1125,26 @@ def apply_conservative_vocative_turn_state(
             or identity.canonical_is_quoted
             or identity.canonical_is_pronominal
         ):
+            event["reason"] = "addressee_has_no_clean_canonical_anchor"
+            event["inferred_addressee_identity_id"] = identity.identity_id
+            event["inferred_addressee_label"] = identity.label
+            event["vocative_mention_index"] = addressee["mention_index"]
+            event["vocative_mention_text"] = addressee["mention_text"]
+            audit.append(event)
             continue
 
         result[quote_index] = anchor
-        audit.append({
-            "quote_index": quote_index,
-            "previous_quote_index": quote_index - 1,
-            "previous_speaker_identity_id": previous_speaker.identity_id,
+        event.update({
+            "applied": True,
             "inferred_addressee_identity_id": identity.identity_id,
             "inferred_addressee_label": identity.label,
             "vocative_mention_index": addressee["mention_index"],
             "vocative_mention_text": addressee["mention_text"],
             "vocative_token_indices": addressee["vocative_token_indices"],
             "previous_quote_ended_with_question_mark": True,
-            "inter_quote_gap_tokens": gap,
             "selected_canonical_mention_index": anchor,
             "reason": "unresolved_immediate_response_to_unique_vocative",
         })
-        if quote_audits is not None and quote_index < len(quote_audits):
-            # The original per-quote model decision remains visible; this row
-            # explicitly records the separate dialogue-state fallback.
-            pass
+        audit.append(event)
 
     return result, audit
