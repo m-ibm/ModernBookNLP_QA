@@ -1124,6 +1124,27 @@ def _install_coref_hook(
                         trial_assignments,
                     )
 
+                    candidate_recall = evaluate_character_candidate_recall(
+                        reference_rows,
+                        alignment,
+                        raw_entities,
+                        variant["registry"],
+                        variant["candidate_audits"],
+                        variant["quote_audits"],
+                    )
+                    recall_by_quote = {
+                        int(row["quote_index"]): row
+                        for row in candidate_recall["quotes"]
+                    }
+                    for quote_row in variant["quote_audits"]:
+                        recall_row = recall_by_quote.get(int(quote_row["quote_index"]))
+                        if recall_row is not None:
+                            quote_row.update(recall_row)
+                    for candidate_row in variant["candidate_audits"]:
+                        recall_row = recall_by_quote.get(int(candidate_row["quote_index"]))
+                        if recall_row is not None:
+                            candidate_row["reference_candidate_recall"] = recall_row
+
                     variant_key = f"{policy}_{tier.replace('+', '_plus_')}"
                     identity_variant_outputs[variant_key] = {
                         "policy": policy,
@@ -1135,6 +1156,7 @@ def _install_coref_hook(
                         "quote_audits": variant["quote_audits"],
                         "candidate_audits": variant["candidate_audits"],
                         "turn_state_audit": turn_state_audit,
+                        "candidate_recall": candidate_recall,
                     }
 
         # Evaluate many confidence policies using this single ModernBERT pass.
