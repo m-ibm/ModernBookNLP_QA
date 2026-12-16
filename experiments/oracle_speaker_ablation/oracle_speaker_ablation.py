@@ -1212,7 +1212,12 @@ def main() -> int:
         decision_path = output_dir / "character_identity_decisions.csv"
         candidate_path = output_dir / "character_identity_candidates.jsonl"
         turn_path = output_dir / "character_identity_turn_state_audit.jsonl"
+        per_chapter_path = output_dir / "character_identity_per_chapter.csv"
         decision_rows = []
+        per_chapter_rows = []
+        identity_records = captured["character_identity_registry"]["identities"]
+        named_identity_count = sum(1 for item in identity_records if item["label"])
+        anonymous_identity_count = sum(1 for item in identity_records if not item["label"])
         with (
             candidate_path.open("w", encoding="utf-8") as candidate_out,
             turn_path.open("w", encoding="utf-8") as turn_out,
@@ -1280,6 +1285,9 @@ def main() -> int:
                         if row.get("reporting_override")
                     ),
                     "vocative_turn_inferences": len(variant["turn_state_audit"]),
+                    "identity_count": len(identity_records),
+                    "named_identity_count": named_identity_count,
+                    "anonymous_identity_count": anonymous_identity_count,
                     "unrepresented_global_identity_total": sum(
                         int(row.get("unrepresented_global_identity_count", 0))
                         for row in quote_audits
@@ -1289,6 +1297,15 @@ def main() -> int:
                     decision_rows.append({
                         "variant": variant_key,
                         **row,
+                    })
+                for chapter, chapter_metrics in variant["metrics"]["per_chapter"].items():
+                    per_chapter_rows.append({
+                        "variant": variant_key,
+                        "chapter": chapter,
+                        "aligned_quote_count": chapter_metrics["baseline"]["n"],
+                        "baseline_quote_speaker_b3_f1": chapter_metrics["baseline"]["f1"],
+                        "variant_quote_speaker_b3_f1": chapter_metrics["oracle"]["f1"],
+                        "delta_from_baseline": chapter_metrics["delta_f1"],
                     })
                 for row in variant["candidate_audits"]:
                     candidate_out.write(json.dumps({
@@ -1312,6 +1329,14 @@ def main() -> int:
                 writer.writerows(decision_rows)
 
         summary_path = output_dir / "character_identity_variant_summary.csv"
+        if per_chapter_rows:
+            with per_chapter_path.open("w", encoding="utf-8", newline="") as chapter_out:
+                writer = csv.DictWriter(
+                    chapter_out,
+                    fieldnames=list(per_chapter_rows[0]),
+                )
+                writer.writeheader()
+                writer.writerows(per_chapter_rows)
         if identity_variant_summary_rows:
             with summary_path.open("w", encoding="utf-8", newline="") as summary_out:
                 writer = csv.DictWriter(
@@ -1326,7 +1351,14 @@ def main() -> int:
             "",
             "Identity clusters were bootstrapped with quote speaker pointers set to None and pronominalCorefOnly=False. The maintained reference is used only for evaluation.",
             "",
-            "| Variant | Pointer coverage | Mean identities/quote | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Reporting overrides | Turn inferences |",
+            f"Neutral-bootstrap identities: {len(identity_records)} total "
+            f"({named_identity_count} named, {anonymous_identity_count} anonymous).",
+            f"Captured {captured['identity_embedding_stats']['quote_embedding_count']} quote-context embeddings and "
+            f"{captured['identity_embedding_stats']['mention_embedding_count']} mention-context embeddings; "
+            f"scored {captured['identity_embedding_stats']['quote_context_anchor_score_count']} "
+            "global identity anchors across quote contexts.",
+            "",
+            "| Variant | Coverage | Mean identities/quote | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Reporting overrides | Turn inferences |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for row in identity_variant_summary_rows:
@@ -1348,9 +1380,10 @@ def main() -> int:
             "- character_identity_decisions.csv: one selected identity/speaker decision per quote and variant.",
             "- character_identity_candidates.jsonl: per-quote, per-context candidate pools, excluded/downweighted reasons, raw and adjusted logits, identity scores and reporting evidence.",
             "- character_identity_turn_state_audit.jsonl: only conservative vocative-based response inferences.",
+            "- character_identity_per_chapter.csv: per-chapter baseline/variant quote-speaker B-cubed results.",
             "- Book.identity_<variant>.entities, .quotes, .book: complete downstream outputs for each variant.",
             "",
-            "Tier A+B adds established identities represented by at least one member mention in the ModernBERT context for that quote. A global identity with no in-context member representation cannot be scored by the current mention-pair model; these cases are counted rather than assigned fabricated scores. Remote canonical anchors are still used as the returned speaker pointer when another member of that identity supplies the score.",
+            "Tier A+B adds one global canonical anchor per established identity. Each quote representation is paired with the canonical-anchor representation captured in the context where that mention occurs, then passed through the existing ModernQA scoring head. This is a cross-context extrapolation from the original within-context training setup; compare it empirically with Tier A rather than assuming it is better. Identities without canonical anchors or captured anchor embeddings are listed/countable in the candidate audit and are not assigned fabricated scores.",
             "",
             "Reporting-subject overrides require a unique syntactic subject linked to a nearby quote by the configurable reporting-predicate inventory. Turn-state inference only fills unresolved quotes when the preceding attributed quote ends in a question mark, contains exactly one PERSON vocative linked to another established identity, and the next quote follows within the configured token gap. It never overrides a model-selected speaker.",
             "",
@@ -1408,6 +1441,7 @@ def main() -> int:
                     "character_identity_turn_state_audit.jsonl",
                     "character_identity_variant_summary.csv",
                     "character_identity_variant_report.md",
+                    "character_identity_per_chapter.csv",
                 ]
                 if args.character_identity_experiments else []
             ),
