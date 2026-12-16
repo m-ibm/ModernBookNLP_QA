@@ -104,7 +104,7 @@ COREF 0 is treated as a valid narrator identity, never as UNKNOWN.
 
 Run the oracle experiment's model-independent tests without initializing neural models:
 
-    PYTHONPATH=experiments/oracle_speaker_ablation \
+    PYTHONPATH=ModernBookNLP:experiments/oracle_speaker_ablation \
       python -m unittest discover \
       -s experiments/oracle_speaker_ablation -p 'test_*.py' -v
 
