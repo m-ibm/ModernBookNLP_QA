@@ -8,6 +8,7 @@ from oracle_speaker_ablation import (
     b3_metrics,
     build_identity_aliases,
     build_oracle_speaker_map,
+    entity_alias_keys,
     norm,
     write_no_anchor_quote_audit,
 )
@@ -36,6 +37,30 @@ class OracleSpeakerTests(unittest.TestCase):
         aliases, inverse = build_identity_aliases(rows)
         self.assertIn("taskin", aliases[identity])
         self.assertEqual(inverse["taskin"], {identity})
+
+    def test_article_prefixed_mentions_match_identity_descriptions(self):
+        self.assertEqual(
+            entity_alias_keys("The office assistant"),
+            ["theofficeassistant", "officeassistant"],
+        )
+        rows = [{
+            "identity": "Former office assistant",
+            "speaker": "Former office assistant",
+            "expected_speaker": "Former office assistant",
+        }]
+        _aliases, inverse = build_identity_aliases(rows)
+        self.assertEqual(inverse["officeassistant"], {"Former office assistant"})
+
+    def test_article_stripping_does_not_resolve_ambiguous_alias(self):
+        rows = [
+            {"identity": "The older man", "speaker": "The older man", "expected_speaker": "The older man"},
+            {"identity": "An older man", "speaker": "An older man", "expected_speaker": "An older man"},
+        ]
+        _aliases, inverse = build_identity_aliases(rows)
+        matched = set()
+        for alias in entity_alias_keys("the older man"):
+            matched.update(inverse.get(alias, set()))
+        self.assertEqual(matched, {"The older man", "An older man"})
 
     def test_shared_given_name_component_remains_ambiguous(self):
         rows = [
