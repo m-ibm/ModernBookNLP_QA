@@ -269,6 +269,12 @@ class OracleSpeakerTests(unittest.TestCase):
         self.assertEqual(
             hit["quotes"][0]["reference_matching_identity_ids"], ["coref:31"]
         )
+        self.assertEqual(
+            hit["quotes"][0]["reference_matching_entity_indices"], [0]
+        )
+        self.assertEqual(
+            hit["quotes"][0]["reference_registry_identity_ids"], ["coref:31"]
+        )
 
     def test_candidate_recall_does_not_credit_ambiguous_reference_alias(self):
         tokens = [
