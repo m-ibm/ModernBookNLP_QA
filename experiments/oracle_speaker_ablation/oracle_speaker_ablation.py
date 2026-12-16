@@ -739,6 +739,7 @@ def _install_coref_hook(
                     identity_genders,
                     [None] * len(quotes),
                     quotes,
+                    cluster_identical_nominals=False,
                 )
             finally:
                 coref_model.pronominalCorefOnly = previous_pronominal_only
@@ -887,6 +888,7 @@ def _install_coref_hook(
                         trial_genders,
                         variant_mentions,
                         quotes,
+                        cluster_identical_nominals=False,
                     )
                     trial_metrics = calculate_metrics(
                         raw_entities,
