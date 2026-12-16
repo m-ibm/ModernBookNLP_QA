@@ -27,6 +27,7 @@ class CharacterIdentityTests(unittest.TestCase):
             (5, 5, "NOM_PER", "the boss"),
             (8, 8, "PRON_PER", "he"),
             (12, 13, "NOM_PER", "The Beast"),
+            (16, 17, "NOM_PER", "The Beast"),
         ]
         registry = build_character_identity_registry(
             entities, [3, 3, 3, 8], self.tokens, self.quotes
@@ -38,6 +39,7 @@ class CharacterIdentityTests(unittest.TestCase):
         self.assertEqual(boss.label_kind, "proper")
         self.assertEqual(beast.label, "The Beast")
         self.assertEqual(beast.label_kind, "descriptive")
+        self.assertEqual(beast.label_evidence_count, 2)
         self.assertNotEqual(boss.identity_id, beast.identity_id)
 
     def test_unassigned_mentions_remain_separate_anonymous_identities(self):
@@ -51,8 +53,8 @@ class CharacterIdentityTests(unittest.TestCase):
         self.assertNotEqual(
             registry.identity_by_mention[0], registry.identity_by_mention[1]
         )
-        self.assertTrue(registry.identities["anonymous:0"].label is not None)
-        self.assertTrue(registry.identities["anonymous:1"].label is not None)
+        self.assertIsNone(registry.identities["anonymous:0"].label)
+        self.assertIsNone(registry.identities["anonymous:1"].label)
 
     def test_coref_zero_is_narrator_not_unknown(self):
         entities = [(1, 1, "PRON_PER", "I")]
