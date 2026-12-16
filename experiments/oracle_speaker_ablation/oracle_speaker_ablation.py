@@ -864,7 +864,7 @@ def _install_coref_hook(
                     # pronouns so LitBankCoref's existing hard speaker link
                     # can attach them to this variant's selected identity.
                     trial_refs = copy.deepcopy(neutral_identity_assignments)
-                    first_person = {"i", "me", "my", "myself"}
+                    first_person = {"i", "me", "my", "mine", "myself"}
                     for entity_index, (start, end, category, text) in enumerate(
                         raw_entities
                     ):
@@ -1463,6 +1463,10 @@ def main() -> int:
                 if args.character_identity_experiments else None
             ),
             "reporting_predicates": reporting_verbs or "package_default",
+            "embedding_statistics": (
+                captured.get("identity_embedding_stats")
+                if args.character_identity_experiments else None
+            ),
             "variants": identity_variant_summary_rows,
             "audit_files": (
                 [
