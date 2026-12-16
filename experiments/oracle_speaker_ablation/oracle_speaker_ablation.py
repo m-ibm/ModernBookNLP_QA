@@ -1303,6 +1303,28 @@ def main() -> int:
                     sum(candidate_counts) / len(candidate_counts)
                     if candidate_counts else 0.0
                 )
+                sorted_candidate_counts = sorted(candidate_counts)
+                if sorted_candidate_counts:
+                    middle = len(sorted_candidate_counts) // 2
+                    median_candidates = (
+                        float(sorted_candidate_counts[middle])
+                        if len(sorted_candidate_counts) % 2
+                        else (
+                            sorted_candidate_counts[middle - 1]
+                            + sorted_candidate_counts[middle]
+                        ) / 2.0
+                    )
+                    p95_candidates = float(
+                        sorted_candidate_counts[
+                            min(
+                                len(sorted_candidate_counts) - 1,
+                                max(0, int(0.95 * len(sorted_candidate_counts)) - 1),
+                            )
+                        ]
+                    )
+                else:
+                    median_candidates = 0.0
+                    p95_candidates = 0.0
                 identity_variant_summary_rows.append({
                     "variant": variant_key,
                     "eligibility_policy": variant["policy"],
@@ -1311,6 +1333,8 @@ def main() -> int:
                     "quotes_with_speaker": selected_count,
                     "speaker_pointer_coverage": selected_count / max(1, len(quotes)),
                     "mean_identity_candidates": mean_candidates,
+                    "median_identity_candidates": median_candidates,
+                    "p95_identity_candidates": p95_candidates,
                     "quote_speaker_aligned_n": qmetric["oracle"]["n"],
                     "quote_speaker_b3_f1": qmetric["oracle"]["f1"],
                     "quote_speaker_delta_from_baseline": qmetric["delta_f1"],
@@ -1399,13 +1423,15 @@ def main() -> int:
             f"scored {captured['identity_embedding_stats']['quote_context_anchor_score_count']} "
             "global identity anchors across quote contexts.",
             "",
-            "| Variant | Coverage | Mean identities/quote | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Reporting overrides | Turn inferences |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Variant | Coverage | Mean identities | Median | P95 | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Reporting overrides | Turn inferences |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for row in identity_variant_summary_rows:
             identity_report.append(
                 f"| {row['variant']} | {100*row['speaker_pointer_coverage']:.1f}% "
                 f"| {row['mean_identity_candidates']:.1f} "
+                f"| {row['median_identity_candidates']:.1f} "
+                f"| {row['p95_identity_candidates']:.1f} "
                 f"| {100*row['quote_speaker_b3_f1']:.2f}% "
                 f"| {100*row['quote_speaker_delta_from_baseline']:+.2f} pp "
                 f"| {100*row['first_person_b3_f1']:.2f}% "
