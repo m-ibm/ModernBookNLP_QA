@@ -23,6 +23,7 @@ class CharacterIdentity:
     canonical_is_quoted: bool = False
     is_narrator: bool = False
     aliases: list[str] = field(default_factory=list)
+    label_evidence_count: int = 0
 
 
 @dataclass
@@ -48,6 +49,7 @@ class CharacterIdentityRegistry:
                     "canonical_mention_index": item.canonical_mention_index,
                     "canonical_is_quoted": item.canonical_is_quoted,
                     "aliases": list(item.aliases),
+                    "label_evidence_count": item.label_evidence_count,
                 }
                 for item in self.identities.values()
             ],
@@ -153,21 +155,27 @@ def build_character_identity_registry(
                 # Prefer proper names, then descriptions; within class prefer
                 # longer spans, then the first occurrence.
                 priority = 0 if prop == "PROP" else 1
-                canonical_candidates.append((priority, mention_index, mention_index))
+                span_length = int(end) - int(start) + 1
+                canonical_candidates.append((priority, -span_length, mention_index))
 
         label = None
         label_kind = None
         if props:
             label = props.most_common(1)[0][0]
             label_kind = "proper"
-        elif noms:
-            label = noms.most_common(1)[0][0]
+        elif noms and noms.most_common(1)[0][1] >= 2:
+            # A single generic description ("the woman") is not enough to
+            # name an identity. Repetition within one resolved cluster is
+            # evidence for a stable character label ("The Beast").
+            label, label_evidence_count = noms.most_common(1)[0]
             label_kind = "descriptive"
+        else:
+            label_evidence_count = 0
 
         canonical = None
         canonical_is_quoted = False
         if canonical_candidates:
-            canonical_candidates.sort(key=lambda item: (item[0], item[1]))
+            canonical_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
             canonical = canonical_candidates[0][2]
         else:
             # Keep a pointer for auditing, but make its quoted status explicit.
@@ -196,6 +204,9 @@ def build_character_identity_registry(
             canonical_is_quoted=canonical_is_quoted,
             is_narrator=(kind == "coref" and value == "0"),
             aliases=[surface for surface, _count in aliases.most_common()],
+            label_evidence_count=(
+                props.most_common(1)[0][1] if props else label_evidence_count
+            ),
         )
         identities[identity_id] = item
         for mention_index in members:
