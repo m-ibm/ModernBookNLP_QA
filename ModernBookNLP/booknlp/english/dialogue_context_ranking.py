@@ -49,20 +49,53 @@ def _mention_head(start: int, end: int, tokens: list[Any]):
     return min(heads) if heads else None
 
 
-def _nearest_quote_for_verb(verb_index: int, quotes: list[tuple[int, int]]):
-    distances = []
-    for qi, (start, end) in enumerate(quotes):
-        start, end = int(start), int(end)
-        if start <= verb_index <= end:
-            continue
-        gap = start - verb_index if verb_index < start else verb_index - end
-        distances.append((gap, qi))
-    if not distances:
-        return None, None
-    distances.sort()
-    if len(distances) > 1 and distances[0][0] == distances[1][0]:
-        return None, distances[0][0]
-    return distances[0][1], distances[0][0]
+def _quote_link_for_reporting_verb(
+    quote_index: int,
+    verb_index: int,
+    quotes: list[tuple[int, int]],
+    tokens: list[Any],
+    reporting_window: int,
+):
+    """Associate a speech verb with the closest quote in the grammatical direction.
+
+    A post-quote tag ("X," the woman said) attaches to the nearest preceding
+    quote, never to a following quote that happens to be closer in token count.
+    A preposed tag (the woman said, "X") attaches to the next quote, but only
+    when verb and quote begin in the same sentence; this avoids stealing a tag
+    from the previous utterance in sequences such as "X," she said. "Y".
+    """
+    q_start, q_end = map(int, quotes[quote_index])
+    if q_start <= verb_index <= q_end:
+        return False
+
+    if verb_index > q_end:
+        preceding = [
+            (int(end), qi)
+            for qi, (_start, end) in enumerate(quotes)
+            if int(end) < verb_index
+        ]
+        if not preceding:
+            return False
+        nearest_end, nearest_index = max(preceding)
+        return (
+            nearest_index == quote_index
+            and verb_index - nearest_end <= reporting_window
+        )
+
+    following = [
+        (int(start), qi)
+        for qi, (start, _end) in enumerate(quotes)
+        if int(start) > verb_index
+    ]
+    if not following:
+        return False
+    nearest_start, nearest_index = min(following)
+    if nearest_index != quote_index or nearest_start - verb_index > reporting_window:
+        return False
+
+    verb_sentence = _get(tokens[verb_index], "sentence_id", "sentence_ID", default=None)
+    quote_sentence = _get(tokens[q_start], "sentence_id", "sentence_ID", default=None)
+    return verb_sentence is not None and verb_sentence == quote_sentence
 
 
 def candidate_dialogue_features(
@@ -106,8 +139,9 @@ def candidate_dialogue_features(
                 lemma = str(_get(verb, "lemma", default="")).casefold()
                 pos = str(_get(verb, "pos", "POS_tag", default="")).upper()
                 if lemma in SPEECH_VERBS and (pos.startswith("V") or not pos):
-                    nearest_quote, quote_gap = _nearest_quote_for_verb(parent_index, quotes)
-                    if nearest_quote == quote_index and quote_gap is not None and quote_gap <= reporting_window:
+                    if _quote_link_for_reporting_verb(
+                        quote_index, parent_index, quotes, tokens, reporting_window
+                    ):
                         linked_verb = lemma
                         linked_verb_index = parent_index
 
