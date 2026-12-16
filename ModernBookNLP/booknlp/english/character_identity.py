@@ -819,8 +819,11 @@ def apply_conservative_vocative_turn_state(
         gap = cur_start - prev_end - 1
         if gap < 0 or gap > max_gap_tokens:
             continue
-        previous_last = str(_token_attr(tokens[prev_end], "text", default="")).strip()
-        if not previous_last.endswith("?"):
+        previous_text = " ".join(
+            str(_token_attr(tokens[index], "text", default=""))
+            for index in range(prev_start, prev_end + 1)
+        ).rstrip().rstrip("\\\"”’")
+        if not previous_text.endswith("?"):
             continue
 
         vocative_ids: dict[str, dict[str, Any]] = {}
@@ -859,7 +862,11 @@ def apply_conservative_vocative_turn_state(
         addressee = next(iter(vocative_ids.values()))
         identity = registry.identities[addressee["identity_id"]]
         anchor = identity.canonical_mention_index
-        if anchor is None:
+        if (
+            anchor is None
+            or identity.canonical_is_quoted
+            or identity.canonical_is_pronominal
+        ):
             continue
 
         result[quote_index] = anchor
