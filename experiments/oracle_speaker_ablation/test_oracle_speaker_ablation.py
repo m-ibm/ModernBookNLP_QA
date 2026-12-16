@@ -4,11 +4,13 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from booknlp.english.character_identity import build_character_identity_registry
 from oracle_speaker_ablation import (
     b3_metrics,
     build_identity_aliases,
     build_oracle_speaker_map,
     entity_alias_keys,
+    evaluate_character_candidate_recall,
     norm,
     write_no_anchor_quote_audit,
 )
@@ -175,6 +177,150 @@ class OracleSpeakerTests(unittest.TestCase):
         self.assertEqual(oracle, [None])
         self.assertFalse(rows[0]["oracle_override"])
         self.assertEqual(summary.get("oracle_overrides", 0), 0)
+
+
+    def test_candidate_recall_uses_the_context_selected_for_the_quote(self):
+        tokens = [
+            SimpleNamespace(
+                token_id=i,
+                startByte=i * 10,
+                endByte=i * 10 + 5,
+                inQuote=(i in {5, 6, 7}),
+                pos="PROPN",
+                dephead=i,
+            )
+            for i in range(20)
+        ]
+        entities = [
+            (0, 0, "PROP_PER", "Borlú"),
+            (2, 3, "NOM_PER", "the boss"),
+            (10, 10, "PROP_PER", "Gadlem"),
+        ]
+        registry = build_character_identity_registry(
+            entities, [31, 31, 44], tokens, [(5, 7)]
+        )
+        reference_rows = [
+            {
+                "identity": "Inspector Borlú",
+                "speaker": "Inspector Borlú",
+                "expected_speaker": "Inspector Borlú",
+            },
+            {
+                "identity": "Commissar Gadlem",
+                "speaker": "Commissar Gadlem",
+                "expected_speaker": "Commissar Gadlem",
+            },
+        ]
+        alignment = [{
+            "quote_index": 0,
+            "reference_overlap_status": "aligned",
+            "reference_identity": "Inspector Borlú",
+            "chapter": "1",
+        }]
+        candidate_audits = [{
+            "quote_index": 0,
+            "contexts": [
+                {
+                    "context_graph_index": 0,
+                    "candidate_rows": [{"identity_id": "coref:31"}],
+                },
+                {
+                    "context_graph_index": 1,
+                    "candidate_rows": [{"identity_id": "coref:44"}],
+                },
+            ],
+        }]
+
+        selected_alternate_context = [{
+            "quote_index": 0,
+            "context_graph_index": 1,
+        }]
+        missed = evaluate_character_candidate_recall(
+            reference_rows, alignment, entities, registry,
+            candidate_audits, selected_alternate_context,
+        )
+        self.assertEqual(
+            missed["quotes"][0]["candidate_recall_status"],
+            "correct_identity_not_in_selected_candidate_pool",
+        )
+        self.assertFalse(
+            missed["quotes"][0]["candidate_pool_contains_reference_identity"]
+        )
+        self.assertEqual(
+            missed["overall"]["candidate_recall_given_identity_detected"], 0.0
+        )
+        self.assertEqual(missed["overall"]["end_to_end_candidate_recall"], 0.0)
+
+        selected_matching_context = [{
+            "quote_index": 0,
+            "context_graph_index": 0,
+        }]
+        hit = evaluate_character_candidate_recall(
+            reference_rows, alignment, entities, registry,
+            candidate_audits, selected_matching_context,
+        )
+        self.assertTrue(
+            hit["quotes"][0]["candidate_pool_contains_reference_identity"]
+        )
+        self.assertEqual(
+            hit["overall"]["candidate_recall_given_identity_detected"], 1.0
+        )
+        self.assertEqual(hit["overall"]["end_to_end_candidate_recall"], 1.0)
+        self.assertEqual(
+            hit["quotes"][0]["reference_matching_identity_ids"], ["coref:31"]
+        )
+
+    def test_candidate_recall_does_not_credit_ambiguous_reference_alias(self):
+        tokens = [
+            SimpleNamespace(
+                token_id=i, startByte=i * 10, endByte=i * 10 + 5,
+                inQuote=(i == 2), pos="PROPN", dephead=i,
+            )
+            for i in range(5)
+        ]
+        entities = [(0, 0, "PROP_PER", "John")]
+        registry = build_character_identity_registry(
+            entities, [9], tokens, [(2, 2)]
+        )
+        reference_rows = [
+            {
+                "identity": "John Adams",
+                "speaker": "John Adams",
+                "expected_speaker": "John Adams",
+            },
+            {
+                "identity": "John Smith",
+                "speaker": "John Smith",
+                "expected_speaker": "John Smith",
+            },
+        ]
+        alignment = [{
+            "quote_index": 0,
+            "reference_overlap_status": "aligned",
+            "reference_identity": "John Adams",
+            "chapter": "1",
+        }]
+        candidate_audits = [{
+            "quote_index": 0,
+            "contexts": [{
+                "context_graph_index": 0,
+                "candidate_rows": [{"identity_id": "coref:9"}],
+            }],
+        }]
+        quote_audits = [{"quote_index": 0, "context_graph_index": 0}]
+        result = evaluate_character_candidate_recall(
+            reference_rows, alignment, entities, registry,
+            candidate_audits, quote_audits,
+        )
+        self.assertFalse(result["quotes"][0]["reference_identity_detected"])
+        self.assertEqual(
+            result["quotes"][0]["candidate_recall_status"],
+            "reference_identity_mapping_ambiguous",
+        )
+        self.assertEqual(result["overall"]["ambiguous_alias_mention_count"], 1)
+        self.assertEqual(
+            result["overall"]["candidate_recall_given_identity_detected"], 0.0
+        )
 
 
 if __name__ == "__main__":
