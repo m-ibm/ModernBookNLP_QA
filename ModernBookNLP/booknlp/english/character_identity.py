@@ -8,6 +8,7 @@ assignment.  Unassigned mentions remain separate anonymous identities.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import math
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -784,3 +785,101 @@ def run_character_identity_variant(
         "quote_audits": quote_audits,
         "candidate_audits": candidate_audits,
     }
+
+
+def apply_conservative_vocative_turn_state(
+    predictions: Sequence[int | None],
+    entities: Sequence[Sequence[Any]],
+    tokens: Sequence[Any],
+    quotes: Sequence[tuple[int, int]],
+    registry: CharacterIdentityRegistry,
+    quote_audits: Sequence[Mapping[str, Any]] | None = None,
+    max_gap_tokens: int = 40,
+) -> tuple[list[int | None], list[dict[str, Any]]]:
+    """Fill only unresolved quotes when an explicit vocative identifies a reply.
+
+    Conditions are deliberately strict: the previous quote must be attributed,
+    end in a question mark, contain exactly one linked PERSON vocative naming
+    a different established identity, and the current quote must immediately
+    follow within a short token gap. Existing speaker predictions are never
+    replaced. A vocative is interpreted as the addressee, not as the speaker
+    of the quote containing it.
+    """
+    result = list(predictions)
+    audit: list[dict[str, Any]] = []
+    for quote_index in range(1, min(len(result), len(quotes))):
+        if result[quote_index] is not None:
+            continue
+        previous_speaker = registry.identity_for_mention(result[quote_index - 1])
+        if previous_speaker is None or previous_speaker.is_narrator:
+            continue
+
+        prev_start, prev_end = map(int, quotes[quote_index - 1])
+        cur_start, _cur_end = map(int, quotes[quote_index])
+        gap = cur_start - prev_end - 1
+        if gap < 0 or gap > max_gap_tokens:
+            continue
+        previous_last = str(_token_attr(tokens[prev_end], "text", default="")).strip()
+        if not previous_last.endswith("?"):
+            continue
+
+        vocative_ids: dict[str, dict[str, Any]] = {}
+        for mention_index, (start, end, category, text) in enumerate(entities):
+            start, end = int(start), int(end)
+            prop, ner_type = _parts(category)
+            if ner_type != "PER" or prop == "PRON":
+                continue
+            if start > prev_end or end < prev_start or start < 0 or end >= len(tokens):
+                continue
+            vocative_tokens = []
+            for token_index in range(start, end + 1):
+                dependency = str(_token_attr(
+                    tokens[token_index], "deprel", "dependency_relation", default=""
+                )).casefold()
+                if dependency == "vocative":
+                    vocative_tokens.append(token_index)
+            if not vocative_tokens:
+                continue
+            identity = registry.identity_for_mention(mention_index)
+            if identity is None or identity.is_narrator or not identity.is_established:
+                continue
+            if identity.identity_id == previous_speaker.identity_id:
+                continue
+            vocative_ids[identity.identity_id] = {
+                "identity_id": identity.identity_id,
+                "identity_label": identity.label,
+                "mention_index": mention_index,
+                "mention_text": str(text),
+                "vocative_token_indices": vocative_tokens,
+            }
+
+        # Multiple possible addressees make the response speaker ambiguous.
+        if len(vocative_ids) != 1:
+            continue
+        addressee = next(iter(vocative_ids.values()))
+        identity = registry.identities[addressee["identity_id"]]
+        anchor = identity.canonical_mention_index
+        if anchor is None:
+            continue
+
+        result[quote_index] = anchor
+        audit.append({
+            "quote_index": quote_index,
+            "previous_quote_index": quote_index - 1,
+            "previous_speaker_identity_id": previous_speaker.identity_id,
+            "inferred_addressee_identity_id": identity.identity_id,
+            "inferred_addressee_label": identity.label,
+            "vocative_mention_index": addressee["mention_index"],
+            "vocative_mention_text": addressee["mention_text"],
+            "vocative_token_indices": addressee["vocative_token_indices"],
+            "previous_quote_ended_with_question_mark": True,
+            "inter_quote_gap_tokens": gap,
+            "selected_canonical_mention_index": anchor,
+            "reason": "unresolved_immediate_response_to_unique_vocative",
+        })
+        if quote_audits is not None and quote_index < len(quote_audits):
+            # The original per-quote model decision remains visible; this row
+            # explicitly records the separate dialogue-state fallback.
+            pass
+
+    return result, audit
