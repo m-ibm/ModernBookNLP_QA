@@ -246,5 +246,21 @@ class CharacterIdentityTests(unittest.TestCase):
         self.assertEqual(audit, [])
 
 
+    def test_single_proper_noun_nominal_can_name_character_but_generic_description_cannot(self):
+        entities = [
+            (1, 2, "NOM_PER", "The Beast"),
+            (5, 6, "NOM_PER", "the boss"),
+        ]
+        self.tokens[2].pos = "PROPN"
+        registry = build_character_identity_registry(
+            entities, [7, -1], self.tokens, self.quotes
+        )
+        beast = registry.identity_for_mention(0)
+        boss = registry.identity_for_mention(1)
+        self.assertEqual(beast.label, "The Beast")
+        self.assertEqual(beast.label_kind, "descriptive")
+        self.assertIsNone(boss.label)
+
+
 if __name__ == "__main__":
     unittest.main()
