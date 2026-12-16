@@ -1520,6 +1520,9 @@ def main() -> int:
                 fpmetric = variant["metrics"][
                     "first_person_pronouns_inside_aligned_quotes"
                 ]
+                candidate_recall = variant["candidate_recall"]
+                recall_overall = candidate_recall["overall"]
+                recall_by_chapter = candidate_recall["per_chapter"]
                 quote_audits = variant["quote_audits"]
                 selected_count = sum(
                     1 for row in quote_audits
@@ -1570,6 +1573,24 @@ def main() -> int:
                     "first_person_n": fpmetric["oracle"]["n"],
                     "first_person_b3_f1": fpmetric["oracle"]["f1"],
                     "first_person_delta_from_baseline": fpmetric["delta_f1"],
+                    "candidate_recall_named_quote_n": recall_overall[
+                        "named_aligned_quotes"
+                    ],
+                    "candidate_recall_identity_detected_n": recall_overall[
+                        "reference_identity_detected_quotes"
+                    ],
+                    "candidate_recall_hits": recall_overall[
+                        "candidate_recall_hits"
+                    ],
+                    "reference_identity_detection_coverage": recall_overall[
+                        "reference_identity_detection_coverage"
+                    ],
+                    "candidate_recall_given_identity_detected": recall_overall[
+                        "candidate_recall_given_identity_detected"
+                    ],
+                    "end_to_end_candidate_recall": recall_overall[
+                        "end_to_end_candidate_recall"
+                    ],
                     "reporting_subject_overrides": sum(
                         1 for row in quote_audits
                         if row.get("reporting_override")
@@ -1593,6 +1614,7 @@ def main() -> int:
                         **row,
                     })
                 for chapter, chapter_metrics in variant["metrics"]["per_chapter"].items():
+                    recall_metrics = recall_by_chapter.get(chapter, {})
                     per_chapter_rows.append({
                         "variant": variant_key,
                         "chapter": chapter,
@@ -1600,6 +1622,24 @@ def main() -> int:
                         "baseline_quote_speaker_b3_f1": chapter_metrics["baseline"]["f1"],
                         "variant_quote_speaker_b3_f1": chapter_metrics["oracle"]["f1"],
                         "delta_from_baseline": chapter_metrics["delta_f1"],
+                        "candidate_recall_named_quote_n": recall_metrics.get(
+                            "named_aligned_quotes", 0
+                        ),
+                        "candidate_recall_identity_detected_n": recall_metrics.get(
+                            "reference_identity_detected_quotes", 0
+                        ),
+                        "candidate_recall_hits": recall_metrics.get(
+                            "candidate_recall_hits", 0
+                        ),
+                        "reference_identity_detection_coverage": recall_metrics.get(
+                            "reference_identity_detection_coverage", 0.0
+                        ),
+                        "candidate_recall_given_identity_detected": recall_metrics.get(
+                            "candidate_recall_given_identity_detected", 0.0
+                        ),
+                        "end_to_end_candidate_recall": recall_metrics.get(
+                            "end_to_end_candidate_recall", 0.0
+                        ),
                     })
                 for row in variant["candidate_audits"]:
                     candidate_out.write(json.dumps({
@@ -1623,6 +1663,27 @@ def main() -> int:
                 writer.writerows(decision_rows)
 
         summary_path = output_dir / "character_identity_variant_summary.csv"
+        candidate_recall_path = output_dir / "character_identity_candidate_recall.json"
+        candidate_recall_path.write_text(
+            json.dumps(
+                {
+                    "evaluation_only": True,
+                    "reference_used_for_candidate_construction": False,
+                    "methodology": next(iter(
+                        captured["character_identity_variants"].values()
+                    ))["candidate_recall"]["methodology"],
+                    "variants": {
+                        variant_key: variant["candidate_recall"]
+                        for variant_key, variant in captured[
+                            "character_identity_variants"
+                        ].items()
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
         if per_chapter_rows:
             with per_chapter_path.open("w", encoding="utf-8", newline="") as chapter_out:
                 writer = csv.DictWriter(
@@ -1652,8 +1713,8 @@ def main() -> int:
             f"scored {captured['identity_embedding_stats']['quote_context_anchor_score_count']} "
             "global identity anchors across quote contexts.",
             "",
-            "| Variant | Coverage | Mean identities | Median | P95 | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Reporting overrides | Turn inferences |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Variant | Coverage | Mean IDs | Median | P95 | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Candidate recall* | End-to-end recall | Identity detection | Reporting overrides | Turn inferences |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for row in identity_variant_summary_rows:
             identity_report.append(
@@ -1665,6 +1726,9 @@ def main() -> int:
                 f"| {100*row['quote_speaker_delta_from_baseline']:+.2f} pp "
                 f"| {100*row['first_person_b3_f1']:.2f}% "
                 f"| {100*row['first_person_delta_from_baseline']:+.2f} pp "
+                f"| {100*row['candidate_recall_given_identity_detected']:.1f}% "
+                f"| {100*row['end_to_end_candidate_recall']:.1f}% "
+                f"| {100*row['reference_identity_detection_coverage']:.1f}% "
                 f"| {row['reporting_subject_overrides']} "
                 f"| {row['vocative_turn_inferences']} |"
             )
@@ -1674,10 +1738,13 @@ def main() -> int:
             "",
             "- character_identity_registry.json: neutral-bootstrap identity clusters, mention membership, labels and canonical anchors.",
             "- character_identity_decisions.csv: one selected identity/speaker decision per quote and variant.",
-            "- character_identity_candidates.jsonl: per-quote, per-context candidate pools, excluded/downweighted reasons, raw and adjusted logits, identity scores and reporting evidence.",
+            "- character_identity_candidates.jsonl: per-quote, per-context candidate pools, excluded/downweighted mentions, raw and adjusted logits, identity scores, reporting evidence and reference-recall annotations.",
+            "- character_identity_candidate_recall.json: per-variant quote-level, overall and per-chapter candidate recall; reference labels are used only for evaluation.",
             "- character_identity_turn_state_audit.jsonl: only conservative vocative-based response inferences.",
-            "- character_identity_per_chapter.csv: per-chapter baseline/variant quote-speaker B-cubed results.",
+            "- character_identity_per_chapter.csv: per-chapter baseline/variant quote-speaker B-cubed and candidate-recall results.",
             "- Book.identity_<variant>.entities, .quotes, .book: complete downstream outputs for each variant.",
+            "",
+            "*Candidate recall is calculated over aligned quotes whose reference speaker is named/identifiable. 'Candidate recall' is conditional on the neutral identity registry uniquely representing that reference identity; 'end-to-end recall' also counts failures to detect/link the identity. Identity detection coverage reports that upstream limitation separately. A hit means at least one candidate in the context actually selected for that quote maps uniquely to the reference identity. Ambiguous aliases and clusters that merge multiple reference identities are not credited. Reference labels are used only for evaluation, never to create or rank candidates.",
             "",
             "Tier A+B adds one global canonical anchor per established identity. Each quote representation is paired with the canonical-anchor representation captured in the context where that mention occurs, then passed through the existing ModernQA scoring head. This is a cross-context extrapolation from the original within-context training setup; compare it empirically with Tier A rather than assuming it is better. Identities without canonical anchors or captured anchor embeddings are listed/countable in the candidate audit and are not assigned fabricated scores.",
             "",
