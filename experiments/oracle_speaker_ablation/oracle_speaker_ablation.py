@@ -432,6 +432,213 @@ def calculate_metrics(
         "per_chapter": per_chapter,
     }
 
+
+def evaluate_character_candidate_recall(
+    reference_rows: list[dict[str, Any]],
+    alignment: list[dict[str, Any]],
+    entities: list[tuple[Any, ...]],
+    registry: Any,
+    candidate_audits: list[dict[str, Any]],
+    quote_audits: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Measure whether each aligned reference speaker is present in the chosen candidate pool.
+
+    Reference aliases are used only to label the evaluation target. Candidate
+    generation, identity clustering, ranking and selection remain reference-blind.
+    A mention must match exactly one reference identity; an inferred identity
+    cluster must in turn map to exactly one reference identity.
+    """
+    _aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
+
+    entity_reference_identity: dict[int, str] = {}
+    ambiguous_alias_reference_ids: set[str] = set()
+    ambiguous_alias_mention_count = 0
+    for entity_index, entity in enumerate(entities):
+        _start, _end, prop, ner_type, text = entity_fields(entity)
+        if ner_type != "PER" or prop not in {"PROP", "NOM"}:
+            continue
+        matches: set[str] = set()
+        for alias in entity_alias_keys(text):
+            matches.update(alias_to_identities.get(alias, set()))
+        if len(matches) == 1:
+            entity_reference_identity[entity_index] = next(iter(matches))
+        elif len(matches) > 1:
+            ambiguous_alias_mention_count += 1
+            ambiguous_alias_reference_ids.update(matches)
+
+    reference_ids_by_inferred_identity: dict[str, set[str]] = collections.defaultdict(set)
+    for mention_index, reference_identity in entity_reference_identity.items():
+        inferred = registry.identity_for_mention(mention_index)
+        if inferred is not None:
+            reference_ids_by_inferred_identity[inferred.identity_id].add(reference_identity)
+
+    uniquely_represented_reference_ids = {
+        next(iter(reference_ids))
+        for reference_ids in reference_ids_by_inferred_identity.values()
+        if len(reference_ids) == 1
+    }
+    ambiguously_clustered_reference_ids = {
+        reference_id
+        for reference_ids in reference_ids_by_inferred_identity.values()
+        if len(reference_ids) > 1
+        for reference_id in reference_ids
+    }
+
+    reference_rows_by_identity: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for row in reference_rows:
+        reference_rows_by_identity[str(row["identity"])].append(row)
+
+    candidate_audit_by_quote = {
+        int(row["quote_index"]): row for row in candidate_audits
+        if row.get("quote_index") is not None
+    }
+    quote_audit_by_quote = {
+        int(row["quote_index"]): row for row in quote_audits
+        if row.get("quote_index") is not None
+    }
+
+    quote_results: dict[int, dict[str, Any]] = {}
+    chapter_counts: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    overall = collections.Counter()
+
+    for aligned_row in alignment:
+        if aligned_row.get("reference_overlap_status") != "aligned":
+            continue
+        quote_index = int(aligned_row["quote_index"])
+        reference_identity = str(aligned_row.get("reference_identity") or "")
+        identity_rows = reference_rows_by_identity.get(reference_identity, [])
+        is_anonymous = _identity_is_anonymous(reference_identity, identity_rows)
+        chapter = str(aligned_row.get("chapter") or "")
+        if is_anonymous:
+            details = {
+                "quote_index": quote_index,
+                "reference_identity": reference_identity,
+                "candidate_recall_evaluable": False,
+                "reference_identity_detected": False,
+                "candidate_pool_contains_reference_identity": False,
+                "candidate_recall_status": "anonymous_or_unknown_reference",
+                "candidate_pool_identity_ids": [],
+                "reference_matching_identity_ids": [],
+            }
+            quote_results[quote_index] = details
+            continue
+
+        overall["named_aligned_quotes"] += 1
+        chapter_counts[chapter]["named_aligned_quotes"] += 1
+
+        detected = reference_identity in uniquely_represented_reference_ids
+        ambiguous = (
+            reference_identity in ambiguously_clustered_reference_ids
+            or reference_identity in ambiguous_alias_reference_ids
+        )
+        if detected:
+            overall["reference_identity_detected_quotes"] += 1
+            chapter_counts[chapter]["reference_identity_detected_quotes"] += 1
+
+        quote_audit = quote_audit_by_quote.get(quote_index, {})
+        selected_context = quote_audit.get("context_graph_index")
+        candidate_audit = candidate_audit_by_quote.get(quote_index, {})
+        selected_context_audit = None
+        for context in candidate_audit.get("contexts", []):
+            if context.get("context_graph_index") == selected_context:
+                selected_context_audit = context
+                break
+
+        candidate_identity_ids = sorted({
+            str(row.get("identity_id"))
+            for row in (selected_context_audit or {}).get("candidate_rows", [])
+            if row.get("identity_id") is not None
+        })
+        matching_candidate_identity_ids = sorted(
+            identity_id
+            for identity_id in candidate_identity_ids
+            if reference_ids_by_inferred_identity.get(identity_id, set())
+            == {reference_identity}
+        )
+        hit = bool(matching_candidate_identity_ids)
+        if hit:
+            overall["candidate_recall_hits"] += 1
+            chapter_counts[chapter]["candidate_recall_hits"] += 1
+            status = "hit"
+        elif detected:
+            status = "correct_identity_not_in_selected_candidate_pool"
+        elif ambiguous:
+            status = "reference_identity_mapping_ambiguous"
+        else:
+            status = "reference_identity_not_detected"
+
+        if selected_context_audit is None:
+            overall["quotes_without_selected_context_audit"] += 1
+            chapter_counts[chapter]["quotes_without_selected_context_audit"] += 1
+
+        details = {
+            "quote_index": quote_index,
+            "chapter": chapter,
+            "reference_identity": reference_identity,
+            "candidate_recall_evaluable": True,
+            "reference_identity_detected": bool(detected),
+            "reference_identity_mapping_ambiguous": bool(ambiguous and not detected),
+            "candidate_pool_contains_reference_identity": hit,
+            "candidate_recall_status": status,
+            "selected_context_graph_index": selected_context,
+            "candidate_pool_identity_count": len(candidate_identity_ids),
+            "candidate_pool_identity_ids": candidate_identity_ids,
+            "reference_matching_identity_ids": matching_candidate_identity_ids,
+        }
+        quote_results[quote_index] = details
+
+    named_total = int(overall["named_aligned_quotes"])
+    detected_total = int(overall["reference_identity_detected_quotes"])
+    hits = int(overall["candidate_recall_hits"])
+
+    def rates(counts: collections.Counter) -> dict[str, Any]:
+        named = int(counts["named_aligned_quotes"])
+        detected_count = int(counts["reference_identity_detected_quotes"])
+        hit_count = int(counts["candidate_recall_hits"])
+        return {
+            "named_aligned_quotes": named,
+            "reference_identity_detected_quotes": detected_count,
+            "candidate_recall_hits": hit_count,
+            "reference_identity_detection_coverage": (
+                detected_count / named if named else 0.0
+            ),
+            "candidate_recall_given_identity_detected": (
+                hit_count / detected_count if detected_count else 0.0
+            ),
+            "end_to_end_candidate_recall": hit_count / named if named else 0.0,
+        }
+
+    per_chapter = {
+        chapter: rates(counts)
+        for chapter, counts in sorted(chapter_counts.items())
+    }
+    return {
+        "methodology": (
+            "Reference labels are used only to evaluate candidate recall. A detected "
+            "PER PROP/NOM mention maps to a reference identity only when its exact or "
+            "article-stripped alias is unique. An inferred neutral-coreference cluster "
+            "maps to a reference identity only when all uniquely matching member "
+            "mentions agree. Recall tests the candidate identities in the context "
+            "actually selected for that quote, not the union of alternate windows."
+        ),
+        "overall": {
+            **rates(overall),
+            "anonymous_or_unknown_aligned_quotes": sum(
+                1 for row in quote_results.values()
+                if row["candidate_recall_status"] == "anonymous_or_unknown_reference"
+            ),
+            "ambiguous_alias_mention_count": ambiguous_alias_mention_count,
+            "ambiguously_clustered_reference_identity_count": len(
+                ambiguously_clustered_reference_ids
+            ),
+            "quotes_without_selected_context_audit": int(
+                overall["quotes_without_selected_context_audit"]
+            ),
+        },
+        "per_chapter": per_chapter,
+        "quotes": [quote_results[index] for index in sorted(quote_results)],
+    }
+
 def write_entities(path: Path, entities: list[tuple[Any, ...]], assignments: list[Any]) -> None:
     with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh, delimiter="\t", lineterminator="\n")
