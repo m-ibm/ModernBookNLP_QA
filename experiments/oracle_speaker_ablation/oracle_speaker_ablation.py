@@ -451,6 +451,7 @@ def evaluate_character_candidate_recall(
     _aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
 
     entity_reference_identity: dict[int, str] = {}
+    reference_entity_indices_by_identity: dict[str, list[int]] = collections.defaultdict(list)
     ambiguous_alias_reference_ids: set[str] = set()
     ambiguous_alias_mention_count = 0
     for entity_index, entity in enumerate(entities):
@@ -461,16 +462,24 @@ def evaluate_character_candidate_recall(
         for alias in entity_alias_keys(text):
             matches.update(alias_to_identities.get(alias, set()))
         if len(matches) == 1:
-            entity_reference_identity[entity_index] = next(iter(matches))
+            reference_identity = next(iter(matches))
+            entity_reference_identity[entity_index] = reference_identity
+            reference_entity_indices_by_identity[reference_identity].append(
+                entity_index
+            )
         elif len(matches) > 1:
             ambiguous_alias_mention_count += 1
             ambiguous_alias_reference_ids.update(matches)
 
     reference_ids_by_inferred_identity: dict[str, set[str]] = collections.defaultdict(set)
+    reference_inferred_identity_ids: dict[str, set[str]] = collections.defaultdict(set)
     for mention_index, reference_identity in entity_reference_identity.items():
         inferred = registry.identity_for_mention(mention_index)
         if inferred is not None:
             reference_ids_by_inferred_identity[inferred.identity_id].add(reference_identity)
+            reference_inferred_identity_ids[reference_identity].add(
+                inferred.identity_id
+            )
 
     uniquely_represented_reference_ids = {
         next(iter(reference_ids))
@@ -518,6 +527,8 @@ def evaluate_character_candidate_recall(
                 "candidate_pool_contains_reference_identity": False,
                 "candidate_recall_status": "anonymous_or_unknown_reference",
                 "candidate_pool_identity_ids": [],
+                "reference_matching_entity_indices": [],
+                "reference_registry_identity_ids": [],
                 "reference_matching_identity_ids": [],
             }
             quote_results[quote_index] = details
@@ -583,13 +594,15 @@ def evaluate_character_candidate_recall(
             "selected_context_graph_index": selected_context,
             "candidate_pool_identity_count": len(candidate_identity_ids),
             "candidate_pool_identity_ids": candidate_identity_ids,
+            "reference_matching_entity_indices": sorted(
+                reference_entity_indices_by_identity.get(reference_identity, [])
+            ),
+            "reference_registry_identity_ids": sorted(
+                reference_inferred_identity_ids.get(reference_identity, set())
+            ),
             "reference_matching_identity_ids": matching_candidate_identity_ids,
         }
         quote_results[quote_index] = details
-
-    named_total = int(overall["named_aligned_quotes"])
-    detected_total = int(overall["reference_identity_detected_quotes"])
-    hits = int(overall["candidate_recall_hits"])
 
     def rates(counts: collections.Counter) -> dict[str, Any]:
         named = int(counts["named_aligned_quotes"])
