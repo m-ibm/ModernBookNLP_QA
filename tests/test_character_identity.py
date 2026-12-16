@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from booknlp.english.character_identity import (
     aggregate_mention_scores_by_identity,
     build_character_identity_registry,
+    build_global_character_anchor_scores,
     candidate_metadata,
     candidate_policy_decision,
     run_character_identity_variant,
@@ -20,7 +21,7 @@ def make_tokens(count=40):
 
 class CharacterIdentityTests(unittest.TestCase):
     def setUp(self):
-        self.tokens = make_tokens()
+        self.tokens = make_tokens(60)
         self.quotes = [(20, 24)]
 
     def test_coreference_clusters_mentions_and_promotes_descriptive_label(self):
@@ -160,13 +161,42 @@ class CharacterIdentityTests(unittest.TestCase):
             ],
         }]
         variant_quotes = [(5, 8)]
+        registry = build_character_identity_registry(
+            entities, assignments, self.tokens, variant_quotes
+        )
+        embedding_audit = [
+            {
+                "context_graph_index": 0,
+                "quote_indices": [0],
+                "quote_embeddings": [[1.0, 0.0]],
+                "mention_indices": [0],
+                "mention_embeddings": [[1.0, 0.0]],
+            },
+            {
+                "context_graph_index": 1,
+                "quote_indices": [1],
+                "quote_embeddings": [[0.0, 1.0]],
+                "mention_indices": [2],
+                "mention_embeddings": [[0.0, 1.0]],
+            },
+        ]
+        global_anchor_scores = build_global_character_anchor_scores(
+            registry,
+            embedding_audit,
+            lambda q_vectors, m_vectors: [
+                sum(a * b for a, b in zip(q, m))
+                for q, m in zip(q_vectors, m_vectors)
+            ],
+        )
         strict_a = run_character_identity_variant(
             entities, assignments, self.tokens, variant_quotes,
             score_audit, "strict_exclusion", "A", local_radius=5,
+            global_anchor_scores=global_anchor_scores,
         )
         strict_ab = run_character_identity_variant(
             entities, assignments, self.tokens, variant_quotes,
             score_audit, "strict_exclusion", "A+B", local_radius=5,
+            global_anchor_scores=global_anchor_scores,
         )
         self.assertEqual(strict_a["predictions"], [0])
         self.assertEqual(strict_ab["predictions"], [0])
@@ -260,6 +290,45 @@ class CharacterIdentityTests(unittest.TestCase):
         self.assertEqual(beast.label, "The Beast")
         self.assertEqual(beast.label_kind, "descriptive")
         self.assertIsNone(boss.label)
+
+
+    def test_global_anchor_scoring_uses_remote_context_embedding(self):
+        entities = [
+            (1, 1, "PROP_PER", "Borlú"),
+            (40, 40, "PROP_PER", "Gadlem"),
+        ]
+        registry = build_character_identity_registry(
+            entities, [3, 4], self.tokens, [(20, 24)]
+        )
+        embedding_audit = [
+            {
+                "context_graph_index": 0,
+                "quote_indices": [0],
+                "quote_embeddings": [[1.0, 0.0]],
+                "mention_indices": [0],
+                "mention_embeddings": [[1.0, 0.0]],
+            },
+            {
+                "context_graph_index": 1,
+                "quote_indices": [1],
+                "quote_embeddings": [[0.0, 1.0]],
+                "mention_indices": [1],
+                "mention_embeddings": [[0.0, 1.0]],
+            },
+        ]
+        scores = build_global_character_anchor_scores(
+            registry,
+            embedding_audit,
+            lambda q_vectors, m_vectors: [
+                sum(a * b for a, b in zip(q, m))
+                for q, m in zip(q_vectors, m_vectors)
+            ],
+        )
+        remote = scores[0][0]["coref:4"]
+        self.assertEqual(remote["raw_score"], 0.0)
+        self.assertEqual(remote["anchor_embedding_context_index"], 1)
+        self.assertEqual(remote["score_source"], "cross_context_canonical_anchor")
+
 
 
 if __name__ == "__main__":
