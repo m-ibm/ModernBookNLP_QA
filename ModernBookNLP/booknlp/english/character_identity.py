@@ -605,7 +605,7 @@ def run_character_identity_variant(
                 if mention_index < 0 or mention_index >= len(entities):
                     continue
                 identity = registry.identity_for_mention(mention_index)
-                if identity is None or identity.is_narrator:
+                if identity is None:
                     continue
                 feature = (
                     feature_rows[local_i]
@@ -696,6 +696,15 @@ def run_character_identity_variant(
 
                 for identity in registry.identities.values():
                     if identity.is_narrator:
+                        tier_b_identity_decisions.append({
+                            "identity_id": identity.identity_id,
+                            "identity_label": identity.label,
+                            "canonical_mention_index": identity.canonical_mention_index,
+                            "eligible": False,
+                            "decision_reasons": [
+                                "narrator_identity_not_speaker_candidate"
+                            ],
+                        })
                         continue
                     anchor_index = identity.canonical_mention_index
                     if anchor_index is None:
