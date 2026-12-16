@@ -526,7 +526,8 @@ def run_character_identity_variant(
 
                 adjusted_score = float(raw_logit) + float(decision["priority_penalty"])
                 current = per_identity.get(identity.identity_id)
-                if current is None or adjusted_score > current["score"]:
+                reporting_link = bool(feature.get("has_local_reporting_relation", False))
+                if current is None:
                     per_identity[identity.identity_id] = {
                         "identity_id": identity.identity_id,
                         "identity_label": identity.label,
@@ -541,18 +542,37 @@ def run_character_identity_variant(
                             else mention_index
                         ),
                         "member_candidate_count": 1,
-                        "has_reporting_link": bool(
-                            feature.get("has_local_reporting_relation", False)
-                        ),
+                        "has_reporting_link": reporting_link,
                         "decision_reasons": list(decision["decision_reasons"]),
-                        "candidate_tier": "A",
+                        "candidate_tier": tier,
                     }
                 else:
-                    current["member_candidate_count"] += 1
-                    current["has_reporting_link"] = bool(
-                        current["has_reporting_link"]
-                        or feature.get("has_local_reporting_relation", False)
+                    member_count = int(current["member_candidate_count"]) + 1
+                    has_reporting_link = bool(
+                        current["has_reporting_link"] or reporting_link
                     )
+                    if adjusted_score > current["score"]:
+                        per_identity[identity.identity_id] = {
+                            "identity_id": identity.identity_id,
+                            "identity_label": identity.label,
+                            "identity_is_anonymous": identity.label is None,
+                            "score": adjusted_score,
+                            "raw_logit": float(raw_logit),
+                            "priority_penalty": float(decision["priority_penalty"]),
+                            "winning_member_mention_index": mention_index,
+                            "canonical_mention_index": (
+                                identity.canonical_mention_index
+                                if identity.canonical_mention_index is not None
+                                else mention_index
+                            ),
+                            "member_candidate_count": member_count,
+                            "has_reporting_link": has_reporting_link,
+                            "decision_reasons": list(decision["decision_reasons"]),
+                            "candidate_tier": tier,
+                        }
+                    else:
+                        current["member_candidate_count"] = member_count
+                        current["has_reporting_link"] = has_reporting_link
 
             if tier == "A+B":
                 # One candidate per established character identity. The anchor
