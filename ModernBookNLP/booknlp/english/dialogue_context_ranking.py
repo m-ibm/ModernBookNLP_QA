@@ -118,6 +118,7 @@ def candidate_dialogue_features(
     tokens: list[Any],
     reporting_window: int = 14,
     quote_position_index: dict[str, tuple] | None = None,
+    speech_verbs: set[str] | None = None,
 ) -> dict[str, Any]:
     """Return auditable position/reporting features and an additive logit bias."""
     q_start, q_end = map(int, quotes[quote_index])
@@ -154,7 +155,8 @@ def candidate_dialogue_features(
                 verb = tokens[parent_index]
                 lemma = str(_get(verb, "lemma", default="")).casefold()
                 pos = str(_get(verb, "pos", "POS_tag", default="")).upper()
-                if lemma in SPEECH_VERBS and (pos.startswith("V") or not pos):
+                active_speech_verbs = SPEECH_VERBS if speech_verbs is None else speech_verbs
+                if lemma in active_speech_verbs and (pos.startswith("V") or not pos):
                     if _quote_link_for_reporting_verb(
                         quote_index, parent_index, quotes, tokens, reporting_window,
                         quote_position_index,
