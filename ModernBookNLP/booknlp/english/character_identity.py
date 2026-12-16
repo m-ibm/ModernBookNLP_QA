@@ -319,6 +319,8 @@ def candidate_policy_decision(
     elif tier == "A":
         if not metadata["is_local"]:
             reasons.append("outside_local_radius")
+        if metadata["position"] == "after" and not metadata["has_reporting_link"]:
+            reasons.append("unlinked_future_mention")
         if metadata["position"] == "overlap":
             reasons.append("inside_target_quote")
         if policy == "strict_exclusion":
@@ -338,7 +340,7 @@ def candidate_policy_decision(
         ):
             reasons.append("unresolved_nominal_description")
         excluded_reasons = {
-            "outside_local_radius", "inside_target_quote",
+            "outside_local_radius", "unlinked_future_mention", "inside_target_quote",
             "quoted_mention_excluded", "pronominal_mention_excluded",
             "unresolved_nominal_description",
         }
