@@ -68,9 +68,12 @@ class DialogueContextRankingTests(unittest.TestCase):
         tokens[9].lemma = "say"
         tokens[9].pos = "VERB"
         quotes = [(2, 3), (10, 11)]
+        tokens[10].sentence_id = 1  # the next quote is a new sentence
         entities = [(7, 7, "NOM_PER", "the woman")]
-        features = candidate_dialogue_features(0, 0, quotes, entities, tokens)
-        self.assertFalse(features["has_local_reporting_relation"])
+        previous_quote = candidate_dialogue_features(0, 0, quotes, entities, tokens)
+        next_quote = candidate_dialogue_features(1, 0, quotes, entities, tokens)
+        self.assertTrue(previous_quote["has_local_reporting_relation"])
+        self.assertFalse(next_quote["has_local_reporting_relation"])
 
 
 if __name__ == "__main__":
