@@ -140,7 +140,7 @@ def candidate_dialogue_features(
         if mention_head is not None:
             _rank, head_index, parent_index, dep = mention_head
             head_pos = str(_get(tokens[head_index], "pos", "POS_tag", default="")).upper()
-            if dep in SUBJECT_DEPS and 0 <= parent_index < len(tokens):
+            if dep in SUBJECT_DEPS and head_pos != "PRON" and 0 <= parent_index < len(tokens):
                 verb = tokens[parent_index]
                 lemma = str(_get(verb, "lemma", default="")).casefold()
                 pos = str(_get(verb, "pos", "POS_tag", default="")).upper()
