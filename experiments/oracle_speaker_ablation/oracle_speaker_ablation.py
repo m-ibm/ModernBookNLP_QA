@@ -148,6 +148,19 @@ def build_identity_aliases(reference_rows: list[dict[str, Any]]) -> tuple[dict[s
     return aliases_by_identity, alias_to_identities
 
 
+def entity_alias_keys(text: Any) -> list[str]:
+    """Return exact and article-stripped mention aliases for conservative matching."""
+    parts = word_tokens(text)
+    variants = [parts]
+    while parts and parts[0] in {"a", "an", "the"}:
+        parts = parts[1:]
+        if parts:
+            variants.append(parts)
+    return list(dict.fromkeys(
+        "".join(variant) for variant in variants if len("".join(variant)) >= 3
+    ))
+
+
 def entity_fields(entity: tuple[Any, ...]) -> tuple[int, int, str, str, str]:
     start, end, category, text = entity
     parts = str(category).split("_", 1)
@@ -191,14 +204,23 @@ def build_oracle_speaker_map(
             continue
         if bool(tokens[start].inQuote) or bool(tokens[end].inQuote):
             continue
-        alias = norm(text)
-        identities = alias_to_identities.get(alias, set())
-        if len(identities) != 1:
+        mention_aliases = entity_alias_keys(text)
+        matched_identities = set()
+        matched_alias = ""
+        for alias in mention_aliases:
+            matches = alias_to_identities.get(alias, set())
+            matched_identities.update(matches)
+            if matches and not matched_alias:
+                matched_alias = alias
+        # The union across exact/article-stripped forms must still identify
+        # exactly one reference identity; stripping an article cannot resolve
+        # an otherwise ambiguous name.
+        if len(matched_identities) != 1:
             continue
-        identity = next(iter(identities))
+        identity = next(iter(matched_identities))
         anchors[identity].append((
             0 if prop == "PROP" else 1,
-            -len(alias),
+            -len(matched_alias),
             start,
             entity_index,
             text,
