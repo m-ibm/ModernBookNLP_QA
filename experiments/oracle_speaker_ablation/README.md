@@ -170,3 +170,57 @@ For a fair comparison, first run the same command without the ranking flag
 and oracle-assisted diagnostics. The confidence threshold grid can also be
 combined with either ranking mode, but do not mix results across modes when
 choosing confidence thresholds.
+
+
+## Character-identity candidate ablation (strict/downweighted × Tier A/A+B)
+
+Run all four variants in one ModernBERT inference run:
+
+    python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+      --source "/path/to/Chapter_Book.txt" \
+      --reference-csv "/path/to/book(5).csv" \
+      --output-dir Working_files/character_identity_ablation \
+      --character-identity-experiments
+
+Optional controls:
+
+- `--character-local-radius 200` sets the Tier A locality radius in source tokens.
+- `--reporting-verbs say,ask,reply,answer,tell` supplies an alternative reporting-predicate lemma inventory. By default the package's current inventory is used.
+- `--speaker-ranking-mode dialogue_context` can be combined with the variants, but then all four variants use those adjusted ModernBERT logits. Keep `model` as the default for a clean comparison against the original scorer.
+
+The identity experiment captures all ModernBERT mention logits once, then performs a separate **speaker-neutral coreference bootstrap** with every quote speaker pointer set to `None` and `pronominalCorefOnly=False`. This allows the bootstrap to link pronouns and nominal descriptions where LitBankCoref has evidence, without using a quote's own predicted speaker as evidence for the identity that will re-score that quote. This neutral pass is experimental; its assignments are not used to overwrite the ordinary baseline outputs.
+
+The four variants are:
+
+| Variant dimension | Setting 1 | Setting 2 |
+|---|---|---|
+| Mention policy | `strict_exclusion`: exclude pronominal and quoted mentions from ordinary speaker candidacy | `downweighted`: retain them with explicit logit penalties (pronouns −3, quoted mentions −4; both penalties apply when both conditions hold) |
+| Candidate tier | `A`: local candidates within the configured radius | `A+B`: Tier A plus established character identities represented by at least one member mention in the current ModernBERT context |
+
+Tier A candidates are unquoted, non-pronominal PERSON mentions. A nominal description is eligible only when its identity is already supported by the neutral coreference bootstrap or it has a direct local reporting-subject relation to the quote. Tier A groups eligible mention scores by character identity and returns one canonical mention for that identity.
+
+Tier A+B adds one candidate per established character identity. Its canonical anchor may be remote from the quote; if another member of that identity is present in the same ModernBERT context, that member supplies the score and the selected output points to the global canonical anchor. The current trained scorer cannot score a character for which **no member mention has a representation in that quote's context**. Such identities are counted as unrepresented; the experiment does not invent a score or a vector for them. A later cross-context character encoder would be needed to remove that limitation entirely.
+
+A unique syntactic reporting-subject relation is a direct override in both tiers. It uses the configurable predicate inventory plus a dependency subject relation and quote association; it is not a book-specific name/phrase rule. All matched verb/dependency evidence is logged.
+
+The optional turn-state fallback is deliberately narrower: it fills only an unresolved quote immediately following an attributed question that contains exactly one PERSON vocative linked to a different established identity, with a clean canonical anchor. It never overrides a model-selected speaker. The vocative is treated as an addressee, not as the speaker of the same quote.
+
+### Identity experiment outputs
+
+- `character_identity_registry.json`: speaker-neutral identity clusters, member mentions, names/descriptive labels, and canonical anchors.
+- `character_identity_decisions.csv`: one final selected identity and speaker pointer per quote and variant.
+- `character_identity_candidates.jsonl`: per-quote/per-context candidates, excluded and downweighted mentions, mention-to-identity mapping, raw and adjusted scores, identity aggregation, reporting-subject evidence and unrepresented global identities.
+- `character_identity_turn_state_audit.jsonl`: every applied turn-state response inference and its evidence.
+- `character_identity_variant_summary.csv` and `character_identity_variant_report.md`: coverage, average identity-candidate count, quote-speaker and first-person B-cubed metrics, reporting overrides and turn-state counts.
+- `Book.identity_<variant>.entities`, `.quotes`, and `.book`: downstream output for each of the four variants.
+
+Coreference identities remain anonymous until a proper name or a supported descriptive character label is available (for example, a repeated nominal cluster or a nominal whose syntactic head is a proper noun, such as “The Beast”). A single generic description such as “the boss” is not by itself promoted to a character name. It can link to a named character only when the neutral coreference evidence supports the link.
+
+### Local tests
+
+Run the model-independent identity tests:
+
+    PYTHONPATH=ModernBookNLP \
+      python -m unittest discover -s tests -p 'test_character_identity.py' -v
+
+Also run the existing oracle and dialogue helper tests listed above. The end-to-end identity experiment requires the normal local BookNLP checkpoints and ModernBERT checkpoint. These experiments remain opt-in and do not alter default attribution.
