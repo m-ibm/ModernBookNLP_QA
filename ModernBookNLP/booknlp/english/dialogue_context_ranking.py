@@ -56,46 +56,49 @@ def _quote_link_for_reporting_verb(
     tokens: list[Any],
     reporting_window: int,
 ):
-    """Associate a speech verb with the closest quote in the grammatical direction.
+    """Associate a speech verb with the nearest quote in a plausible direction.
 
-    A post-quote tag ("X," the woman said) attaches to the nearest preceding
-    quote, never to a following quote that happens to be closer in token count.
-    A preposed tag (the woman said, "X") attaches to the next quote, but only
-    when verb and quote begin in the same sentence; this avoids stealing a tag
-    from the previous utterance in sequences such as "X," she said. "Y".
+    A post-quote tag attaches to the preceding quote unless a same-sentence
+    following quote is even closer, as in: "What do you want?" Corwi said,
+    "We'll tell you." A following quote in a new sentence is not eligible,
+    which prevents a tag after "X," she said. "Y" from being stolen by Y.
     """
     q_start, q_end = map(int, quotes[quote_index])
     if q_start <= verb_index <= q_end:
         return False
 
-    if verb_index > q_end:
-        preceding = [
-            (int(end), qi)
-            for qi, (_start, end) in enumerate(quotes)
-            if int(end) < verb_index
-        ]
-        if not preceding:
-            return False
+    options = []
+    preceding = [
+        (int(end), qi)
+        for qi, (_start, end) in enumerate(quotes)
+        if int(end) < verb_index
+    ]
+    if preceding:
         nearest_end, nearest_index = max(preceding)
-        return (
-            nearest_index == quote_index
-            and verb_index - nearest_end <= reporting_window
-        )
+        gap = verb_index - nearest_end
+        if gap <= reporting_window:
+            options.append((gap, nearest_index))
 
     following = [
         (int(start), qi)
         for qi, (start, _end) in enumerate(quotes)
         if int(start) > verb_index
     ]
-    if not following:
-        return False
-    nearest_start, nearest_index = min(following)
-    if nearest_index != quote_index or nearest_start - verb_index > reporting_window:
-        return False
+    if following:
+        nearest_start, nearest_index = min(following)
+        gap = nearest_start - verb_index
+        if gap <= reporting_window:
+            verb_sentence = _get(tokens[verb_index], "sentence_id", "sentence_ID", default=None)
+            quote_sentence = _get(tokens[nearest_start], "sentence_id", "sentence_ID", default=None)
+            if verb_sentence is not None and verb_sentence == quote_sentence:
+                options.append((gap, nearest_index))
 
-    verb_sentence = _get(tokens[verb_index], "sentence_id", "sentence_ID", default=None)
-    quote_sentence = _get(tokens[q_start], "sentence_id", "sentence_ID", default=None)
-    return verb_sentence is not None and verb_sentence == quote_sentence
+    if not options:
+        return False
+    options.sort()
+    if len(options) > 1 and options[0][0] == options[1][0]:
+        return False
+    return options[0][1] == quote_index
 
 
 def candidate_dialogue_features(
@@ -130,10 +133,13 @@ def candidate_dialogue_features(
 
     linked_verb = None
     linked_verb_index = None
+    mention_head = None
+    head_pos = ""
     if ner_type == "PER" and prop != "PRON" and is_unquoted and 0 <= start <= end < len(tokens):
-        head = _mention_head(start, end, tokens)
-        if head is not None:
-            _rank, _head_index, parent_index, dep = head
+        mention_head = _mention_head(start, end, tokens)
+        if mention_head is not None:
+            _rank, head_index, parent_index, dep = mention_head
+            head_pos = str(_get(tokens[head_index], "pos", "POS_tag", default="")).upper()
             if dep in SUBJECT_DEPS and 0 <= parent_index < len(tokens):
                 verb = tokens[parent_index]
                 lemma = str(_get(verb, "lemma", default="")).casefold()
@@ -145,10 +151,14 @@ def candidate_dialogue_features(
                         linked_verb = lemma
                         linked_verb_index = parent_index
 
+    # NOM_PER can contain a pronominal head ("someone", "neither of us").
+    # Such expressions are not stable character mentions to use as speaker ids.
+    pronominal_head = head_pos == "PRON"
+    is_person_candidate = ner_type == "PER" and prop != "PRON" and not pronominal_head
     prior_unquoted_per = (
-        ner_type == "PER" and prop != "PRON" and position == "before" and is_unquoted
+        is_person_candidate and position == "before" and is_unquoted
     )
-    if ner_type != "PER" or prop == "PRON":
+    if not is_person_candidate:
         bias = -4.0
     elif not is_unquoted:
         bias = -4.5
@@ -166,6 +176,7 @@ def candidate_dialogue_features(
         "distance_tokens": distance,
         "is_unquoted": is_unquoted,
         "is_prior_unquoted_per": prior_unquoted_per,
+        "is_pronominal_head": pronominal_head,
         "reporting_verb": linked_verb,
         "reporting_verb_index": linked_verb_index,
         "has_local_reporting_relation": linked_verb is not None,
