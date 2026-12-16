@@ -61,6 +61,19 @@ class DialogueContextRankingTests(unittest.TestCase):
         self.assertFalse(features["is_potential_speaker"])
         self.assertLess(features["logit_bias"], -4.0)
 
+    def test_reporting_verb_can_belong_to_following_quote(self):
+        tokens = make_tokens(16)
+        tokens[8].dephead = 10
+        tokens[8].deprel = "nsubj"
+        tokens[10].lemma = "say"
+        tokens[10].pos = "VERB"
+        quotes = [(4, 5), (12, 13)]
+        entities = [(8, 8, "PROP_PER", "Corwi")]
+        previous_quote = candidate_dialogue_features(0, 0, quotes, entities, tokens)
+        following_quote = candidate_dialogue_features(1, 0, quotes, entities, tokens)
+        self.assertFalse(previous_quote["has_local_reporting_relation"])
+        self.assertTrue(following_quote["has_local_reporting_relation"])
+
     def test_pronominal_nominal_is_not_a_stable_speaker_candidate(self):
         tokens = make_tokens(12)
         tokens[8].pos = "PRON"
