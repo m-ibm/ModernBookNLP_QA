@@ -301,6 +301,7 @@ class GraphQuotationAttribution:
         min_speaker_margin: float = 0.0,
         speaker_ranking_mode: str = "model",
         capture_candidate_scores: bool = False,
+        reporting_verbs: Optional[List[str]] = None,
     ):
 
         (
@@ -315,6 +316,10 @@ class GraphQuotationAttribution:
             )
         self.speaker_ranking_mode = speaker_ranking_mode
         self.capture_candidate_scores = bool(capture_candidate_scores)
+        self.reporting_verbs = (
+            {str(verb).casefold() for verb in reporting_verbs}
+            if reporting_verbs else None
+        )
         self.last_candidate_score_audit = []
         self.last_attribution_diagnostics = []
         self.model = ModernQA(MODEL_CONFIG)
@@ -496,6 +501,7 @@ class GraphQuotationAttribution:
                                             int(quote_index), int(entity_index),
                                             quotes, entities, tokens,
                                             quote_position_index=quote_position_index,
+                                            speech_verbs=self.reporting_verbs,
                                         )
                                     if self.speaker_ranking_mode == "dialogue_context":
                                         scores[quote_row, local_index] += float(
