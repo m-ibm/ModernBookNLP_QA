@@ -209,18 +209,46 @@ The optional turn-state fallback is deliberately narrower: it fills only an unre
 
 - `character_identity_registry.json`: speaker-neutral identity clusters, member mentions, names/descriptive labels, and canonical anchors.
 - `character_identity_decisions.csv`: one final selected identity and speaker pointer per quote and variant.
-- `character_identity_candidates.jsonl`: per-quote/per-context candidates, excluded and downweighted mentions, mention-to-identity mapping, raw and adjusted scores, identity aggregation, reporting-subject evidence and unrepresented global identities.
+- `character_identity_candidates.jsonl`: per-quote/per-context candidates, excluded and downweighted mentions, mention-to-identity mapping, raw and adjusted scores, identity aggregation, reporting-subject evidence, unrepresented global identities and reference-recall annotations.
+- `character_identity_candidate_recall.json`: quote-level, overall and per-chapter candidate recall for each variant. Reference labels are used only for evaluation and never for candidate construction.
 - `character_identity_turn_state_audit.jsonl`: every unresolved quote evaluated by the conservative turn-state fallback, with either the applied inference evidence or the reason it abstained.
-- `character_identity_variant_summary.csv`, `character_identity_variant_report.md` and `character_identity_per_chapter.csv`: coverage, mean/median/95th-percentile identity-candidate counts, quote-speaker and first-person B-cubed metrics, named/anonymous identity counts, embedding statistics, reporting overrides, applied turn-state inference counts and chapter-level results.
+- `character_identity_variant_summary.csv`, `character_identity_variant_report.md` and `character_identity_per_chapter.csv`: coverage, mean/median/95th-percentile identity-candidate counts, quote-speaker and first-person B-cubed metrics, reference identity detection coverage, conditional and end-to-end candidate recall, named/anonymous identity counts, embedding statistics, reporting overrides, applied turn-state inference counts and chapter-level results.
 - `Book.identity_<variant>.entities`, `.quotes`, and `.book`: downstream output for each of the four variants.
 
 Coreference identities remain anonymous until a proper name or a supported descriptive character label is available (for example, a repeated nominal cluster or a nominal whose syntactic head is a proper noun, such as “The Beast”). A single generic description such as “the boss” is not by itself promoted to a character name. It can link to a named character only when the neutral coreference evidence supports the link.
 
+### Candidate-recall interpretation
+
+For aligned quotes with a named/identifiable reference speaker, the report separates:
+
+- **Identity detection coverage:** the proportion for which the neutral identity registry contains an unambiguous identity match based on a unique reference alias found among detected PER PROP/NOM mentions.
+- **Candidate recall (conditional):** among those detected targets, the proportion whose identity appears in the candidate pool of the context actually selected for that quote.
+- **End-to-end candidate recall:** candidate hits divided by all aligned named/identifiable reference quotes; this also counts failures to detect or link the character.
+
+A reference alias that maps to multiple speakers, or a neutral coreference cluster that contains aliases for multiple reference identities, is not credited as a match. Anonymous/unknown reference speakers are reported separately and excluded from the named-speaker denominator. This makes candidate-pool restriction failures distinguishable from upstream entity/identity detection failures.
+
 ### Local tests
 
-Run the model-independent identity tests:
+Run all model-independent tests from the repository root (the oracle suite includes the candidate-recall tests):
+
+    PYTHONPATH=ModernBookNLP:experiments/oracle_speaker_ablation \
+      python -m unittest discover -s experiments/oracle_speaker_ablation -p 'test_*.py' -v
 
     PYTHONPATH=ModernBookNLP \
       python -m unittest discover -s tests -p 'test_character_identity.py' -v
 
-Also run the existing oracle and dialogue helper tests listed above. The end-to-end identity experiment requires the normal local BookNLP checkpoints and ModernBERT checkpoint. These experiments remain opt-in and do not alter default attribution.
+    PYTHONPATH=ModernBookNLP \
+      python -m unittest discover -s tests -p 'test_dialogue_context_ranking.py' -v
+
+    PYTHONPATH=ModernBookNLP \
+      python -m unittest discover -s tests -p 'test_speaker_pointer_confidence.py' -v
+
+To run the four-way experiment after the helper tests pass:
+
+    python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+      --source "/path/to/Chapter_Book.txt" \
+      --reference-csv "/path/to/book(5).csv" \
+      --output-dir "Working_files/character_identity_ablation" \
+      --character-identity-experiments
+
+The end-to-end run requires the normal local BookNLP dependencies, spaCy model, and local BookNLP/ModernBERT checkpoints. These experiments remain opt-in and do not alter default attribution.
