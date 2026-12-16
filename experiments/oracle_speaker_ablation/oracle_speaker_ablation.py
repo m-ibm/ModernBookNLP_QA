@@ -656,6 +656,7 @@ def _install_coref_hook(
     threshold_grid: list[tuple[float, float]] | None = None,
     character_identity_experiments: bool = False,
     character_local_radius: int = 200,
+    reporting_verbs: list[str] | None = None,
 ) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
@@ -819,6 +820,10 @@ def _install_coref_hook(
                         tier,
                         local_radius=character_local_radius,
                         global_anchor_scores=global_anchor_scores,
+                        ranking_mode=nlp.quote_attrib.speaker_ranking_mode,
+                        reporting_verbs=(
+                            set(reporting_verbs) if reporting_verbs else None
+                        ),
                     )
                     variant_mentions, turn_state_audit = (
                         apply_conservative_vocative_turn_state(
@@ -1127,6 +1132,7 @@ def main() -> int:
         threshold_grid=threshold_grid,
         character_identity_experiments=args.character_identity_experiments,
         character_local_radius=args.character_local_radius,
+        reporting_verbs=reporting_verbs,
     )
 
     # BookNLP writes diagnostic pickles into ./examples; isolate those files.
