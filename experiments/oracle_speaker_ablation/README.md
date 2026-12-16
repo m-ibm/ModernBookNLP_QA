@@ -135,14 +135,14 @@ components.
 
 Every run now creates `no_anchor_quote_audit.csv` after the corrected matcher
 has been applied. It contains each remaining aligned quote with no safe anchor,
-its reference identity/speaker, baseline attribution pointer, and nearby
-non-pronominal PER mentions within 250 tokens by default (configurable via
-`--no-anchor-context-tokens`). Each nearby mention is a separate row. Candidate
-position, unquoted status, and local reporting-verb linkage are recorded.
-Unrelated post-quote introductions and mentions inside dialogue are not marked
-as potential speakers. Quotes with no nearby PER mention still receive a
-placeholder row. This remains a diagnostic export rather than an automatic
-speaker decision.
+its reference identity/speaker, baseline attribution pointer, and plausible
+non-pronominal PER candidates within 250 tokens by default (configurable via
+`--no-anchor-context-tokens`). Each candidate is a separate row. The export
+keeps prior unquoted PER mentions and post-quote mentions explicitly linked to
+the target quote by a nearby speech-reporting verb. It excludes non-PER
+categories, quoted mentions, and unrelated later introductions. Quotes with
+no plausible local PER candidate still receive a placeholder row. This is a
+review aid, not an automatic speaker decision.
 
 ### Dialogue-context ranking ablation
 
