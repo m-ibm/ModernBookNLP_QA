@@ -64,6 +64,7 @@ from booknlp.english.speaker_pointer_confidence import (
     evaluate_speaker_pointer,
     validate_confidence_thresholds,
 )
+from booknlp.english.dialogue_context_ranking import candidate_dialogue_features
 import torch.nn as nn 
 from transformers import ModernBertModel
 import torch_geometric.nn as conv_nn
@@ -295,6 +296,7 @@ class GraphQuotationAttribution:
         is_direct=False,
         min_speaker_probability: float = 0.0,
         min_speaker_margin: float = 0.0,
+        speaker_ranking_mode: str = "model",
     ):
 
         (
@@ -303,6 +305,11 @@ class GraphQuotationAttribution:
         ) = validate_confidence_thresholds(
             min_speaker_probability, min_speaker_margin
         )
+        if speaker_ranking_mode not in {"model", "dialogue_context"}:
+            raise ValueError(
+                "speaker_ranking_mode must be 'model' or 'dialogue_context'"
+            )
+        self.speaker_ranking_mode = speaker_ranking_mode
         self.last_attribution_diagnostics = []
         self.model = ModernQA(MODEL_CONFIG)
         if not is_direct : 
@@ -453,12 +460,39 @@ class GraphQuotationAttribution:
                             # for k, keep in enumerate(is_pred_bs)
                             # if keep
                         # ]
-    
+
                         # All mention-type nodes in this graph are candidates
                         # (see forward(): mx = m_x[batch_m==bs], no is_pred mask).
                         mention_ids_bs = g.mention_ids[bs]
                         m_gidx = [self._parse_id(mid[0]) for mid in mention_ids_bs]
-    
+
+                        # Optional, deterministic dialogue-context reranking. Keep the
+                        # unmodified logits for auditability; default mode adds nothing.
+                        model_scores = scores
+                        context_feature_rows = []
+                        if self.speaker_ranking_mode == "dialogue_context":
+                            scores = model_scores.clone()
+                            for quote_row, quote_index in enumerate(q_gidx):
+                                row_features = []
+                                for local_index, entity_index in enumerate(m_gidx):
+                                    if quote_index is None or entity_index is None:
+                                        feature = {"logit_bias": 0.0}
+                                    else:
+                                        feature = candidate_dialogue_features(
+                                            int(quote_index), int(entity_index),
+                                            quotes, entities, tokens,
+                                        )
+                                    scores[quote_row, local_index] += float(
+                                        feature.get("logit_bias", 0.0)
+                                    )
+                                    row_features.append(feature)
+                                context_feature_rows.append(row_features)
+                        else:
+                            context_feature_rows = [
+                                [{"logit_bias": 0.0} for _ in m_gidx]
+                                for _ in q_gidx
+                            ]
+
                         probs = torch.softmax(scores, dim=-1)
                         top_vals, top_local = probs.max(dim=-1)
                         candidate_count = int(probs.size(1))
@@ -521,11 +555,22 @@ class GraphQuotationAttribution:
                                     start=1,
                                 ):
                                     entity_idx = m_gidx[candidate_local]
+                                    ctx_feature = context_feature_rows[quote_row][candidate_local]
                                     candidate = {
                                         "rank": rank,
                                         "entity_index": entity_idx,
                                         "probability": float(candidate_prob),
                                         "logit": float(scores[quote_row, candidate_local].item()),
+                                        "model_logit": float(model_scores[quote_row, candidate_local].item()),
+                                        "context_logit_bias": float(ctx_feature.get("logit_bias", 0.0)),
+                                        "context_position": ctx_feature.get("position"),
+                                        "context_is_unquoted": ctx_feature.get("is_unquoted"),
+                                        "context_is_prior_unquoted_per": ctx_feature.get("is_prior_unquoted_per"),
+                                        "context_reporting_verb": ctx_feature.get("reporting_verb"),
+                                        "context_reporting_verb_index": ctx_feature.get("reporting_verb_index"),
+                                        "context_has_local_reporting_relation": ctx_feature.get("has_local_reporting_relation"),
+                                        "context_is_potential_speaker": ctx_feature.get("is_potential_speaker"),
+                                        "ranking_mode": self.speaker_ranking_mode,
                                     }
                                     if entity_idx is not None and 0 <= entity_idx < len(entities):
                                         entity_start, entity_end, entity_cat, entity_text = entities[entity_idx]
@@ -560,6 +605,7 @@ class GraphQuotationAttribution:
                                     "top1_probability": float(val),
                                     "second_probability": float(second_probability),
                                     "top1_probability_margin": float(margin),
+                                    "ranking_mode": self.speaker_ranking_mode,
                                     "candidate_count": candidate_count,
                                     "scored_entity_indices": [
                                         int(entity_index) for entity_index in m_gidx
