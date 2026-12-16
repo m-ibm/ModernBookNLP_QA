@@ -1290,7 +1290,11 @@ def main() -> int:
                         1 for row in quote_audits
                         if row.get("reporting_override")
                     ),
-                    "vocative_turn_inferences": len(variant["turn_state_audit"]),
+                    "vocative_turn_inferences": sum(
+                        1 for row in variant["turn_state_audit"]
+                        if row.get("applied")
+                    ),
+                    "vocative_turn_state_checks": len(variant["turn_state_audit"]),
                     "identity_count": len(identity_records),
                     "named_identity_count": named_identity_count,
                     "anonymous_identity_count": anonymous_identity_count,
