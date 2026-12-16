@@ -188,13 +188,13 @@ Optional controls:
 - `--reporting-verbs say,ask,reply,answer,tell` supplies an alternative reporting-predicate lemma inventory. By default the package's current inventory is used.
 - `--speaker-ranking-mode dialogue_context` can be combined with the variants, but then all four variants use those adjusted ModernBERT logits. Keep `model` as the default for a clean comparison against the original scorer.
 
-The identity experiment captures all ModernBERT mention logits once, then performs a separate **speaker-neutral coreference bootstrap** with every quote speaker pointer set to `None` and `pronominalCorefOnly=False`. This allows the bootstrap to link pronouns and nominal descriptions where LitBankCoref has evidence, without using a quote's own predicted speaker as evidence for the identity that will re-score that quote. This neutral pass is experimental; its assignments are not used to overwrite the ordinary baseline outputs.
+The identity experiment captures all ModernBERT mention logits and span embeddings once, then performs a separate **speaker-neutral coreference bootstrap** with every quote speaker pointer set to `None` and `pronominalCorefOnly=False`. This allows the bootstrap to link pronouns and nominal descriptions where LitBankCoref has evidence, without using a quote's own predicted speaker as evidence for the identity that will re-score that quote. This neutral pass is experimental; its assignments are not used to overwrite the ordinary baseline outputs.
 
 The four variants are:
 
 | Variant dimension | Setting 1 | Setting 2 |
 |---|---|---|
-| Mention policy | `strict_exclusion`: exclude pronominal and quoted mentions from ordinary speaker candidacy | `downweighted`: retain them with explicit logit penalties (pronouns −3, quoted mentions −4; both penalties apply when both conditions hold) |
+| Mention policy | `strict_exclusion`: exclude pronominal and quoted mentions (including mentions within the target quote) from ordinary speaker candidacy | `downweighted`: retain them with explicit logit penalties (pronouns −3, quoted mentions −4; both penalties apply when both conditions hold, including pronouns inside the target quote) |
 | Candidate tier | `A`: local candidates within the configured radius | `A+B`: Tier A plus one global canonical anchor for every established character identity |
 
 Tier A candidates are unquoted, non-pronominal PERSON mentions. A nominal description is eligible only when its identity is already supported by the neutral coreference bootstrap or it has a direct local reporting-subject relation to the quote. Tier A groups eligible mention scores by character identity and returns one canonical mention for that identity.
@@ -211,7 +211,7 @@ The optional turn-state fallback is deliberately narrower: it fills only an unre
 - `character_identity_decisions.csv`: one final selected identity and speaker pointer per quote and variant.
 - `character_identity_candidates.jsonl`: per-quote/per-context candidates, excluded and downweighted mentions, mention-to-identity mapping, raw and adjusted scores, identity aggregation, reporting-subject evidence and unrepresented global identities.
 - `character_identity_turn_state_audit.jsonl`: every unresolved quote evaluated by the conservative turn-state fallback, with either the applied inference evidence or the reason it abstained.
-- `character_identity_variant_summary.csv`, `character_identity_variant_report.md` and `character_identity_per_chapter.csv`: coverage, average identity-candidate count, quote-speaker and first-person B-cubed metrics, reporting overrides, applied turn-state inference counts and chapter-level results.
+- `character_identity_variant_summary.csv`, `character_identity_variant_report.md` and `character_identity_per_chapter.csv`: coverage, average identity-candidate count, quote-speaker and first-person B-cubed metrics, named/anonymous identity counts, embedding statistics, reporting overrides, applied turn-state inference counts and chapter-level results.
 - `Book.identity_<variant>.entities`, `.quotes`, and `.book`: downstream output for each of the four variants.
 
 Coreference identities remain anonymous until a proper name or a supported descriptive character label is available (for example, a repeated nominal cluster or a nominal whose syntactic head is a proper noun, such as “The Beast”). A single generic description such as “the boss” is not by itself promoted to a character name. It can link to a named character only when the neutral coreference evidence supports the link.
