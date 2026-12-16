@@ -1423,8 +1423,8 @@ def main() -> int:
             f"scored {captured['identity_embedding_stats']['quote_context_anchor_score_count']} "
             "global identity anchors across quote contexts.",
             "",
-            "| Variant | Coverage | Mean identities | Median | P95 | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Reporting overrides | Turn inferences |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Variant | Coverage | Mean identities | Median | P95 | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Reporting overrides | Turn inferences |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for row in identity_variant_summary_rows:
             identity_report.append(
