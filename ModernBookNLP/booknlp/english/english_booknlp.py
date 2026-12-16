@@ -177,6 +177,9 @@ class EnglishBookNLP:
                         capture_candidate_scores=model_params.get(
                             "modern_qa_capture_candidate_scores", False
                         ),
+                        reporting_verbs=model_params.get(
+                            "modern_qa_reporting_verbs"
+                        ),
                     )
                 else : 
                     self.quote_attrib=QuotationAttribution(self.quoteAttribModel)
