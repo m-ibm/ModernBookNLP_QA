@@ -474,12 +474,18 @@ class GraphQuotationAttribution:
                         mention_ids_bs = g.mention_ids[bs]
                         m_gidx = [self._parse_id(mid[0]) for mid in mention_ids_bs]
 
-                        # Optional, deterministic dialogue-context reranking. Keep the
-                        # unmodified logits for auditability; default mode adds nothing.
+                        # Build dialogue evidence when ranking or full candidate
+                        # auditing is enabled. In model mode it remains diagnostic
+                        # only and leaves the ModernBERT logits unchanged.
                         model_scores = scores
                         context_feature_rows = []
+                        collect_dialogue_features = (
+                            self.speaker_ranking_mode == "dialogue_context"
+                            or self.capture_candidate_scores
+                        )
                         if self.speaker_ranking_mode == "dialogue_context":
                             scores = model_scores.clone()
+                        if collect_dialogue_features:
                             for quote_row, quote_index in enumerate(q_gidx):
                                 row_features = []
                                 for local_index, entity_index in enumerate(m_gidx):
@@ -491,9 +497,10 @@ class GraphQuotationAttribution:
                                             quotes, entities, tokens,
                                             quote_position_index=quote_position_index,
                                         )
-                                    scores[quote_row, local_index] += float(
-                                        feature.get("logit_bias", 0.0)
-                                    )
+                                    if self.speaker_ranking_mode == "dialogue_context":
+                                        scores[quote_row, local_index] += float(
+                                            feature.get("logit_bias", 0.0)
+                                        )
                                     row_features.append(feature)
                                 context_feature_rows.append(row_features)
                         else:
