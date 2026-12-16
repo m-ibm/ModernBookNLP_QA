@@ -558,6 +558,8 @@ def run_character_identity_variant(
     tier: str,
     local_radius: int = 200,
     global_anchor_scores: Mapping[int, Mapping[int, Mapping[str, Mapping[str, Any]]]] | None = None,
+    ranking_mode: str = "model",
+    reporting_verbs: set[str] | None = None,
 ) -> dict[str, Any]:
     """Select one canonical mention per quote by scoring character identities.
 
@@ -570,6 +572,14 @@ def run_character_identity_variant(
         raise ValueError("policy must be strict_exclusion or downweighted")
     if tier not in {"A", "A+B"}:
         raise ValueError("tier must be A or A+B")
+    if ranking_mode not in {"model", "dialogue_context"}:
+        raise ValueError("ranking_mode must be model or dialogue_context")
+
+    from .dialogue_context_ranking import (
+        build_quote_position_index,
+        candidate_dialogue_features,
+    )
+    quote_position_index = build_quote_position_index(quotes)
 
     registry = build_character_identity_registry(
         entities, identity_assignments, tokens, quotes
@@ -717,9 +727,21 @@ def run_character_identity_variant(
                         })
                         continue
 
+                    anchor_feature = candidate_dialogue_features(
+                        quote_index,
+                        anchor_index,
+                        quotes,
+                        entities,
+                        tokens,
+                        quote_position_index=quote_position_index,
+                        speech_verbs=reporting_verbs,
+                    )
                     anchor_meta = candidate_metadata(
                         quote_index, anchor_index, entities, tokens, quotes,
                         registry, local_radius=local_radius,
+                        has_reporting_link=bool(
+                            anchor_feature.get("has_local_reporting_relation", False)
+                        ),
                     )
                     anchor_decision = candidate_policy_decision(
                         anchor_meta, policy, "A+B"
@@ -735,6 +757,17 @@ def run_character_identity_variant(
                             "decision_reasons": decision_reasons,
                         }
 
+                    dialogue_context_bias = (
+                        float(anchor_feature.get("logit_bias", 0.0))
+                        if ranking_mode == "dialogue_context" else 0.0
+                    )
+                    raw_anchor_score = (
+                        float(score_row["raw_score"]) if score_row else None
+                    )
+                    ranked_anchor_score = (
+                        raw_anchor_score + dialogue_context_bias
+                        if raw_anchor_score is not None else None
+                    )
                     identity_audit_row = {
                         "identity_id": identity.identity_id,
                         "identity_label": identity.label,
@@ -745,13 +778,18 @@ def run_character_identity_variant(
                         "eligible": bool(anchor_decision["included"]),
                         "priority_penalty": anchor_decision["priority_penalty"],
                         "decision_reasons": list(anchor_decision["decision_reasons"]),
-                        "raw_model_logit": (
-                            float(score_row["raw_score"]) if score_row else None
-                        ),
+                        "raw_model_logit": raw_anchor_score,
+                        "dialogue_context_bias": dialogue_context_bias,
+                        "ranked_model_logit": ranked_anchor_score,
                         "adjusted_identity_score": (
-                            float(score_row["raw_score"])
+                            ranked_anchor_score
                             + float(anchor_decision["priority_penalty"])
-                            if score_row else None
+                            if ranked_anchor_score is not None else None
+                        ),
+                        "reporting_verb": anchor_feature.get("reporting_verb"),
+                        "reporting_verb_index": anchor_feature.get("reporting_verb_index"),
+                        "has_local_reporting_relation": bool(
+                            anchor_feature.get("has_local_reporting_relation", False)
                         ),
                         "anchor_embedding_context_index": (
                             score_row.get("anchor_embedding_context_index")
@@ -770,9 +808,19 @@ def run_character_identity_variant(
                         continue
 
                     adjusted_score = (
-                        float(score_row["raw_score"])
+                        float(ranked_anchor_score)
                         + float(anchor_decision["priority_penalty"])
                     )
+                    if anchor_feature.get("has_local_reporting_relation"):
+                        reporting_identity_evidence[identity.identity_id].append({
+                            **anchor_meta,
+                            **anchor_decision,
+                            "reporting_verb": anchor_feature.get("reporting_verb"),
+                            "reporting_verb_index": anchor_feature.get("reporting_verb_index"),
+                            "raw_model_logit": raw_anchor_score,
+                            "ranked_logit": ranked_anchor_score,
+                            "candidate_tier": "B",
+                        })
                     existing = per_identity.get(identity.identity_id)
                     if existing is None or adjusted_score > existing["score"]:
                         per_identity[identity.identity_id] = {
@@ -780,7 +828,9 @@ def run_character_identity_variant(
                             "identity_label": identity.label,
                             "identity_is_anonymous": identity.label is None,
                             "score": adjusted_score,
-                            "raw_logit": float(score_row["raw_score"]),
+                            "raw_logit": float(ranked_anchor_score),
+                            "model_logit": raw_anchor_score,
+                            "dialogue_context_bias": dialogue_context_bias,
                             "priority_penalty": float(anchor_decision["priority_penalty"]),
                             "winning_member_mention_index": int(anchor_index),
                             "canonical_mention_index": int(anchor_index),
@@ -791,6 +841,8 @@ def run_character_identity_variant(
                             "decision_reasons": list(anchor_decision["decision_reasons"]),
                             "candidate_tier": "B",
                             "score_source": "cross_context_canonical_anchor",
+                            "reporting_verb": anchor_feature.get("reporting_verb"),
+                            "reporting_verb_index": anchor_feature.get("reporting_verb_index"),
                             "anchor_embedding_context_index": score_row.get(
                                 "anchor_embedding_context_index"
                             ),
