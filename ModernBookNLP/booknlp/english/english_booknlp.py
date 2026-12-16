@@ -174,6 +174,9 @@ class EnglishBookNLP:
                         speaker_ranking_mode=model_params.get(
                             "modern_qa_speaker_ranking_mode", "model"
                         ),
+                        capture_candidate_scores=model_params.get(
+                            "modern_qa_capture_candidate_scores", False
+                        ),
                     )
                 else : 
                     self.quote_attrib=QuotationAttribution(self.quoteAttribModel)
