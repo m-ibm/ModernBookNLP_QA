@@ -404,7 +404,7 @@ def candidate_metadata(
         ),
         "position": position,
         "distance_tokens": int(distance),
-        "is_local": bool(distance <= local_radius and position != "overlap"),
+        "is_local": bool(distance <= local_radius),
         "is_quoted": bool(quoted),
         "is_pronominal": bool(pronominal),
         "is_person": ner_type == "PER",
@@ -439,8 +439,14 @@ def candidate_policy_decision(
             reasons.append("outside_local_radius")
         if metadata["position"] == "after" and not metadata["has_reporting_link"]:
             reasons.append("unlinked_future_mention")
+        quoted_penalty_applied = False
         if metadata["position"] == "overlap":
-            reasons.append("inside_target_quote")
+            if policy == "strict_exclusion":
+                reasons.append("inside_target_quote")
+            else:
+                penalty -= 4.0
+                quoted_penalty_applied = True
+                reasons.append("inside_target_quote_lower_priority")
         if policy == "strict_exclusion":
             if metadata["is_quoted"]:
                 reasons.append("quoted_mention_excluded")
@@ -450,7 +456,7 @@ def candidate_policy_decision(
             if metadata["is_pronominal"]:
                 penalty -= 3.0
                 reasons.append("pronominal_lower_priority")
-            if metadata["is_quoted"]:
+            if metadata["is_quoted"] and not quoted_penalty_applied:
                 penalty -= 4.0
                 reasons.append("quoted_lower_priority")
         if metadata["is_nominal"] and not (
@@ -458,9 +464,9 @@ def candidate_policy_decision(
         ):
             reasons.append("unresolved_nominal_description")
         excluded_reasons = {
-            "outside_local_radius", "unlinked_future_mention", "inside_target_quote",
-            "quoted_mention_excluded", "pronominal_mention_excluded",
-            "unresolved_nominal_description",
+            "outside_local_radius", "unlinked_future_mention",
+            "inside_target_quote", "quoted_mention_excluded",
+            "pronominal_mention_excluded", "unresolved_nominal_description",
         }
         included = not any(reason in excluded_reasons for reason in reasons)
     else:
