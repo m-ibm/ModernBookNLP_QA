@@ -1390,7 +1390,7 @@ def main() -> int:
         identity_report = [
             "# Character-identity attribution ablation",
             "",
-            "Identity clusters were bootstrapped with quote speaker pointers set to None and pronominalCorefOnly=False. The maintained reference is used only for evaluation.",
+            "Identity clusters were bootstrapped with quote speaker pointers set to None, pronominalCorefOnly=False, and cluster_identical_nominals=False. The maintained reference is used only for evaluation.",
             "",
             f"Neutral-bootstrap identities: {len(identity_records)} total "
             f"({named_identity_count} named, {anonymous_identity_count} anonymous).",
