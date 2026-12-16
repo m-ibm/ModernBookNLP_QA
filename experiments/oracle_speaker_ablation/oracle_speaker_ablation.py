@@ -1307,6 +1307,9 @@ def main() -> int:
         "experiment_settings": {
             "no_anchor_audit_context_window_tokens": args.no_anchor_context_tokens,
             "speaker_ranking_mode": args.speaker_ranking_mode,
+            "character_identity_experiments": args.character_identity_experiments,
+            "character_local_radius": args.character_local_radius,
+            "reporting_verbs": reporting_verbs or "package_default",
             "threshold_grid": [
                 {"min_speaker_probability": p, "min_speaker_margin": m}
                 for p, m in threshold_grid
@@ -1319,6 +1322,30 @@ def main() -> int:
         },
         "alignment": captured["alignment_summary"],
         "metrics": captured["metrics"],
+        "character_identity_experiments": {
+            "enabled": bool(args.character_identity_experiments),
+            "identity_bootstrap": (
+                "speaker-neutral LitBankCoref pass with pronominalCorefOnly=False"
+                if args.character_identity_experiments else None
+            ),
+            "local_radius_tokens": (
+                args.character_local_radius
+                if args.character_identity_experiments else None
+            ),
+            "reporting_predicates": reporting_verbs or "package_default",
+            "variants": identity_variant_summary_rows,
+            "audit_files": (
+                [
+                    "character_identity_registry.json",
+                    "character_identity_decisions.csv",
+                    "character_identity_candidates.jsonl",
+                    "character_identity_turn_state_audit.jsonl",
+                    "character_identity_variant_summary.csv",
+                    "character_identity_variant_report.md",
+                ]
+                if args.character_identity_experiments else []
+            ),
+        },
         "limitations": [
             "The project-maintained reference CSV is not independently adjudicated gold.",
             "The oracle intervenes only at the quote-to-speaker mention pointer; it does not retrain or alter ModernBERT.",
