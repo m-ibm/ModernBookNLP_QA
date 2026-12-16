@@ -512,7 +512,11 @@ def write_no_anchor_quote_audit(
         "candidate_reporting_verb_index", "candidate_is_potential_speaker",
     ]
 
-    from booknlp.english.dialogue_context_ranking import candidate_dialogue_features
+    from booknlp.english.dialogue_context_ranking import (
+        build_quote_position_index,
+        candidate_dialogue_features,
+    )
+    quote_position_index = build_quote_position_index(quotes)
 
     audit_rows = []
     for alignment_row in unresolved:
@@ -580,7 +584,8 @@ def write_no_anchor_quote_audit(
                 bool(tokens[start].inQuote) or bool(tokens[end].inQuote)
             )
             features = candidate_dialogue_features(
-                quote_index, entity_index, quotes, entities, tokens
+                quote_index, entity_index, quotes, entities, tokens,
+                quote_position_index=quote_position_index,
             )
             # Do not list a future introduction or a mention inside dialogue
             # as a speaker option. Only prior unquoted PER mentions and
