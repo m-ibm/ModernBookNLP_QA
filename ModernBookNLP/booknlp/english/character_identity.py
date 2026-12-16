@@ -484,6 +484,7 @@ def run_character_identity_variant(
 
             per_identity: dict[str, dict[str, Any]] = {}
             mention_decisions: list[dict[str, Any]] = []
+            tier_b_identity_decisions: list[dict[str, Any]] = []
             reporting_identity_evidence: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
             for local_i, (raw_index, raw_logit) in enumerate(zip(member_indices, logits)):
@@ -685,6 +686,7 @@ def run_character_identity_variant(
                     "candidate_count": 0,
                     "candidate_rows": [],
                     "mention_decisions": mention_decisions,
+                    "tier_b_identity_decisions": tier_b_identity_decisions,
                     "top_probability": 0.0,
                     "selected_probability": 0.0,
                     "selected_identity_id": None,
@@ -696,6 +698,14 @@ def run_character_identity_variant(
                             if item.is_established and not item.is_narrator)
                         - len(member_scores_by_identity)
                         if tier == "A+B" else 0
+                    ),
+                    "unrepresented_global_identity_ids": (
+                        sorted(
+                            identity_id for identity_id, item in registry.identities.items()
+                            if item.is_established and not item.is_narrator
+                            and identity_id not in member_scores_by_identity
+                        )
+                        if tier == "A+B" else []
                     ),
                 })
                 continue
@@ -736,6 +746,7 @@ def run_character_identity_variant(
                     for row in probability_rows
                 ],
                 "mention_decisions": mention_decisions,
+                "tier_b_identity_decisions": tier_b_identity_decisions,
                 "top_probability": float(top_probability),
                 "selected_probability": float(selected_probability),
                 "probability_margin": float(probability_margin),
@@ -752,6 +763,14 @@ def run_character_identity_variant(
                         if item.is_established and not item.is_narrator)
                     - len(member_scores_by_identity)
                     if tier == "A+B" else 0
+                ),
+                "unrepresented_global_identity_ids": (
+                    sorted(
+                        identity_id for identity_id, item in registry.identities.items()
+                        if item.is_established and not item.is_narrator
+                        and identity_id not in member_scores_by_identity
+                    )
+                    if tier == "A+B" else []
                 ),
             })
 
@@ -770,6 +789,7 @@ def run_character_identity_variant(
                 "candidate_count": 0,
                 "candidate_rows": [],
                 "mention_decisions": [],
+                "tier_b_identity_decisions": [],
                 "selected_probability": 0.0,
                 "top_probability": 0.0,
                 "probability_margin": 0.0,
@@ -778,6 +798,7 @@ def run_character_identity_variant(
                 "selection_reason": "no_scored_context",
                 "reporting_override": False,
                 "unrepresented_global_identity_count": 0,
+                "unrepresented_global_identity_ids": [],
             }
 
         predictions[quote_index] = chosen["selected_entity_index"]
