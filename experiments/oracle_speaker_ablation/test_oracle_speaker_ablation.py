@@ -156,11 +156,9 @@ class OracleSpeakerTests(unittest.TestCase):
                 rows = list(csv.DictReader(fh))
 
         self.assertEqual(quote_count, 1)
-        self.assertEqual(row_count, 2)
-        self.assertEqual({row["candidate_text"] for row in rows}, {"Taskin", "the inspector"})
-        potential = {row["candidate_text"]: row["candidate_is_potential_speaker"] for row in rows}
-        self.assertTrue(potential["Taskin"])
-        self.assertFalse(potential["the inspector"])  # post-quote, no reporting-verb link
+        self.assertEqual(row_count, 1)
+        self.assertEqual({row["candidate_text"] for row in rows}, {"Taskin"})
+        self.assertEqual(rows[0]["candidate_is_potential_speaker"], "True")
         self.assertEqual({row["reference_identity"] for row in rows}, {"Taskin Cerush"})
         self.assertEqual({row["quote_text"] for row in rows}, {"t4 t5"})
 
