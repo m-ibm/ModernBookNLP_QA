@@ -409,7 +409,7 @@ class BERTCorefTagger(nn.Module):
 					nesteds=[]
 
 					# force 1st person pronouns in quotes to co-refer with the quote speaker
-					if entity.quote_mention is not None and assignments[entity.quote_mention ] is not None and (entity.text.lower() == "i" or entity.text.lower() == "me" or entity.text.lower() == "my" or entity.text.lower() == "myself") and entity.in_quote:
+					if entity.quote_mention is not None and assignments[entity.quote_mention ] is not None and (entity.text.lower() == "i" or entity.text.lower() == "me" or entity.text.lower() == "my" or entity.text.lower() == "mine" or entity.text.lower() == "myself") and entity.in_quote:
 						assignments[i]=assignments[entity.quote_mention]
 						continue
 
