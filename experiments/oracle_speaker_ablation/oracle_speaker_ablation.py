@@ -859,7 +859,26 @@ def _install_coref_hook(
                         qrow.setdefault("turn_state_inferred", False)
 
                     trial_entities = copy.deepcopy(raw_entities)
-                    trial_refs = copy.deepcopy(raw_refs)
+                    # Preserve the speaker-neutral character links in the
+                    # exported variant. Clear only quoted first-person
+                    # pronouns so LitBankCoref's existing hard speaker link
+                    # can attach them to this variant's selected identity.
+                    trial_refs = copy.deepcopy(neutral_identity_assignments)
+                    first_person = {"i", "me", "my", "myself"}
+                    for entity_index, (start, end, category, text) in enumerate(
+                        raw_entities
+                    ):
+                        parts = str(category).split("_", 1)
+                        prop = parts[0] if len(parts) == 2 else ""
+                        ner_type = parts[-1]
+                        if (
+                            prop == "PRON"
+                            and ner_type == "PER"
+                            and str(text).strip().casefold() in first_person
+                            and tokens[int(start)].inQuote
+                            and tokens[int(end)].inQuote
+                        ):
+                            trial_refs[entity_index] = -1
                     trial_genders = copy.deepcopy(raw_genders)
                     trial_assignments = original_tag(
                         tokens,
