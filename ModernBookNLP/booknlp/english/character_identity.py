@@ -190,12 +190,14 @@ def build_character_identity_registry(
         if props:
             label = props.most_common(1)[0][0]
             label_kind = "proper"
-        elif noms and (len(members) >= 2 or properish_noms):
-            # A description can name a character when it belongs to an
-            # independently established multi-mention identity, or when its
-            # syntactic head is a proper noun (e.g. "The Beast"). A lone
-            # generic common-noun description ("the woman", "the boss")
-            # remains anonymous.
+        elif noms and (
+            properish_noms or noms.most_common(1)[0][1] >= 2
+        ):
+            # A description can name a character when it is repeated within
+            # its resolved cluster, or when its span contains a proper noun
+            # (e.g. "The Beast"). A lone generic common-noun description
+            # ("the woman", "the boss") remains anonymous even if the cluster
+            # also contains several pronouns.
             if properish_noms:
                 label, label_evidence_count = properish_noms.most_common(1)[0]
             else:
@@ -247,7 +249,15 @@ def build_character_identity_registry(
             canonical_mention_index=canonical,
             canonical_is_quoted=canonical_is_quoted,
             is_narrator=(kind == "coref" and value == "0"),
-            is_established=(len(members) > 1 or bool(label)),
+            is_established=(
+                sum(
+                    1 for idx in members
+                    if _parts(entities[idx][2])[1] == "PER"
+                    and _parts(entities[idx][2])[0] != "PRON"
+                    and not _is_pronominal_mention(entities[idx], tokens)
+                ) >= 2
+                or bool(label)
+            ),
             canonical_is_pronominal=canonical_is_pronominal,
             aliases=[surface for surface, _count in aliases.most_common()],
             label_evidence_count=(
