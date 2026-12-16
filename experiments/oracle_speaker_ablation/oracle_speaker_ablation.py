@@ -459,13 +459,13 @@ def write_no_anchor_quote_audit(
     alignment: list[dict[str, Any]],
     context_window_tokens: int = 250,
 ) -> tuple[int, int]:
-    """Export nearby PER/NOM mentions for every still-unanchored aligned quote.
+    """Export nearby non-pronominal PER mentions with speaker-likelihood features.
 
-    This creates a review aid for the next experiment run. It deliberately
-    does not make any new anchor decisions or classify the unresolved cases.
-    One output row represents one candidate mention near one quote; an
-    unresolved quote with no nearby PER/NOM mention still gets a placeholder
-    row so every quote remains visible in the audit.
+    Non-PER mentions are excluded. A prior unquoted PER mention is a potential
+    speaker candidate; a post-quote mention is a potential candidate only when
+    its dependency head links it to a local speech-reporting verb whose nearest
+    quote is this quote. Mentions inside quotations and unrelated future
+    introductions remain visible but are not marked as potential speakers.
     """
     if context_window_tokens < 0:
         raise ValueError("context_window_tokens must be non-negative")
@@ -485,7 +485,9 @@ def write_no_anchor_quote_audit(
         "candidate_entity_index", "candidate_start_token", "candidate_end_token",
         "candidate_prop", "candidate_cat", "candidate_text",
         "candidate_is_unquoted", "candidate_distance_tokens",
-        "candidate_is_potential_speaker",
+        "candidate_position", "candidate_is_prior_unquoted_PER",
+        "candidate_has_local_reporting_relation", "candidate_reporting_verb",
+        "candidate_reporting_verb_index", "candidate_is_potential_speaker",
     ]
 
     audit_rows = []
@@ -542,15 +544,20 @@ def write_no_anchor_quote_audit(
             start, end, prop, ner_type, text = entity_fields(entity)
             if start < 0 or end < start or end >= len(tokens):
                 continue
-            # Keep proper PER and nominal mentions; pronouns cannot be safe
-            # identity anchors and are not useful as candidate introductions.
-            if prop == "PRON" or (ner_type != "PER" and prop != "NOM"):
+            # This is a speaker-candidate audit, not a general mention audit.
+            # Non-PER categories (including NOM_LOC/NOM_FAC/etc.) are excluded.
+            # Pronouns are not safe identity anchors or candidate introductions.
+            if ner_type != "PER" or prop == "PRON":
                 continue
             distance = max(0, start - quote_end - 1, quote_start - end - 1)
             if distance > context_window_tokens:
                 continue
             is_unquoted = not (
                 bool(tokens[start].inQuote) or bool(tokens[end].inQuote)
+            )
+            from booknlp.english.dialogue_context_ranking import candidate_dialogue_features
+            features = candidate_dialogue_features(
+                quote_index, entity_index, quotes, entities, tokens
             )
             nearby.append({
                 "candidate_entity_index": entity_index,
@@ -561,9 +568,15 @@ def write_no_anchor_quote_audit(
                 "candidate_text": text,
                 "candidate_is_unquoted": is_unquoted,
                 "candidate_distance_tokens": distance,
-                "candidate_is_potential_speaker": (
-                    (ner_type == "PER" and prop != "PRON") or prop == "NOM"
+                "candidate_position": features["position"],
+                "candidate_is_prior_unquoted_PER": features["is_prior_unquoted_per"],
+                "candidate_has_local_reporting_relation": features["has_local_reporting_relation"],
+                "candidate_reporting_verb": features["reporting_verb"] or "",
+                "candidate_reporting_verb_index": (
+                    "" if features["reporting_verb_index"] is None
+                    else features["reporting_verb_index"]
                 ),
+                "candidate_is_potential_speaker": features["is_potential_speaker"],
             })
 
         nearby.sort(key=lambda candidate: (
@@ -587,6 +600,11 @@ def write_no_anchor_quote_audit(
                 "candidate_text": "",
                 "candidate_is_unquoted": "",
                 "candidate_distance_tokens": "",
+                "candidate_position": "",
+                "candidate_is_prior_unquoted_PER": "",
+                "candidate_has_local_reporting_relation": "",
+                "candidate_reporting_verb": "",
+                "candidate_reporting_verb_index": "",
                 "candidate_is_potential_speaker": "",
             })
             audit_rows.append(row)
@@ -688,7 +706,13 @@ def main() -> int:
         "--no-anchor-context-tokens",
         type=int,
         default=250,
-        help="Token radius for nearby PER/NOM mentions in the no-anchor audit.",
+        help="Token radius for nearby non-pronominal PER mentions in the no-anchor audit.",
+    )
+    parser.add_argument(
+        "--speaker-ranking-mode",
+        choices=["model", "dialogue_context"],
+        default="model",
+        help="Use original ModernBERT logits or opt-in dialogue-context reranking.",
     )
     parser.add_argument("--allow-non-pronominal-coref", action="store_true")
     args = parser.parse_args()
@@ -719,6 +743,7 @@ def main() -> int:
         "direct_qa": bool(args.direct_qa),
         "modern_qa_min_speaker_probability": args.min_speaker_probability,
         "modern_qa_min_speaker_margin": args.min_speaker_margin,
+        "modern_qa_speaker_ranking_mode": args.speaker_ranking_mode,
         "pronominalCorefOnly": not args.allow_non_pronominal_coref,
     }
     nlp = EnglishBookNLP(model_params)
@@ -776,7 +801,11 @@ def main() -> int:
 
     summary = {
         "experiment": "oracle-speaker coreference ablation",
-        "baseline": "PR #14 quote parser, ordinary ModernBERT joint QA, ordinary LitBankCoref",
+        "baseline": (
+            "PR #14 quote parser, ordinary ModernBERT joint QA, ordinary LitBankCoref"
+            if args.speaker_ranking_mode == "model"
+            else "PR #14 quote parser, dialogue-context-reranked ModernBERT joint QA, ordinary LitBankCoref"
+        ),
         "oracle": "same mentions, spans, initial clusters and model; reference-aligned quotes point to one canonical existing unquoted PER mention",
         "configuration": model_params,
         "experiment_settings": {
