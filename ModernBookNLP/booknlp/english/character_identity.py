@@ -532,14 +532,14 @@ def run_character_identity_variant(
     policy: str,
     tier: str,
     local_radius: int = 200,
+    global_anchor_scores: Mapping[int, Mapping[int, Mapping[str, Mapping[str, Any]]]] | None = None,
 ) -> dict[str, Any]:
     """Select one canonical mention per quote by scoring character identities.
 
-    Tier A scores eligible local mentions. Tier A+B adds established identities
-    represented by any member mention in the scorer's current context window;
-    the best eligible member score is used as evidence, while output points to
-    the identity's canonical anchor. Identities with no in-context embedding are
-    counted and audited rather than assigned an invented score.
+    Tier A scores eligible local mentions. Tier A+B scores one canonical anchor
+    for every established character identity using a cross-context quote/anchor
+    pair from the same trained scorer. The speaker pointer returned is always
+    the identity's canonical mention, regardless of where its vector was built.
     """
     if policy not in {"strict_exclusion", "downweighted"}:
         raise ValueError("policy must be strict_exclusion or downweighted")
@@ -606,10 +606,10 @@ def run_character_identity_variant(
                     "reporting_verb_index": feature.get("reporting_verb_index"),
                 }
                 mention_decisions.append(mention_row)
-                if feature.get("has_local_reporting_relation"):
-                    reporting_identity_evidence[identity.identity_id].append(mention_row)
                 if not decision["included"]:
                     continue
+                if feature.get("has_local_reporting_relation"):
+                    reporting_identity_evidence[identity.identity_id].append(mention_row)
 
                 adjusted_score = float(raw_logit) + float(decision["priority_penalty"])
                 current = per_identity.get(identity.identity_id)
@@ -661,109 +661,113 @@ def run_character_identity_variant(
                         current["member_candidate_count"] = member_count
                         current["has_reporting_link"] = has_reporting_link
 
+            unrepresented_global_identity_ids: list[str] = []
             if tier == "A+B":
-                # One candidate per established character identity. The anchor
-                # may be outside the current local window; an available member
-                # mention in this model context supplies its score.
-                member_scores_by_identity: dict[str, list[dict[str, Any]]] = defaultdict(list)
-                for local_i, (raw_index, raw_logit) in enumerate(zip(member_indices, logits)):
-                    if raw_index is None:
-                        continue
-                    mention_index = int(raw_index)
-                    if mention_index < 0 or mention_index >= len(entities):
-                        continue
-                    identity = registry.identity_for_mention(mention_index)
-                    if identity is None or identity.is_narrator or not identity.is_established:
-                        continue
-                    feature = feature_rows[local_i] if local_i < len(feature_rows) else {}
-                    metadata = candidate_metadata(
-                        quote_index, mention_index, entities, tokens, quotes,
-                        registry, local_radius=local_radius,
-                        has_reporting_link=bool(
-                            feature.get("has_local_reporting_relation", False)
-                        ),
-                    )
-                    start, end = int(entities[mention_index][0]), int(entities[mention_index][1])
-                    q_start, q_end = map(int, quotes[quote_index])
-                    if start <= q_end and end >= q_start:
-                        continue
-                    if policy == "strict_exclusion" and (
-                        metadata["is_quoted"] or metadata["is_pronominal"]
-                    ):
-                        continue
-                    penalty = 0.0
-                    reasons = ["global_identity_member_evidence"]
-                    if policy == "downweighted":
-                        if metadata["is_pronominal"]:
-                            penalty -= 3.0
-                            reasons.append("pronominal_lower_priority")
-                        if metadata["is_quoted"]:
-                            penalty -= 4.0
-                            reasons.append("quoted_lower_priority")
-                    member_scores_by_identity[identity.identity_id].append({
-                        "mention_index": mention_index,
-                        "raw_logit": float(raw_logit),
-                        "adjusted_score": float(raw_logit) + penalty,
-                        "penalty": penalty,
-                        "quoted": metadata["is_quoted"],
-                        "pronominal": metadata["is_pronominal"],
-                        "has_reporting_link": bool(
-                            feature.get("has_local_reporting_relation", False)
-                        ),
-                        "reporting_verb": feature.get("reporting_verb"),
-                        "reporting_verb_index": feature.get("reporting_verb_index"),
-                        "reasons": reasons,
-                    })
+                context_index = int(record.get("context_graph_index", -1))
+                anchor_scores_for_context = (
+                    global_anchor_scores.get(quote_index, {}).get(context_index, {})
+                    if global_anchor_scores is not None else {}
+                )
 
-                for identity_id, member_rows in member_scores_by_identity.items():
-                    identity = registry.identities[identity_id]
-                    if identity.canonical_mention_index is None:
+                for identity in registry.identities.values():
+                    if identity.is_narrator:
                         continue
+                    anchor_index = identity.canonical_mention_index
+                    if anchor_index is None:
+                        tier_b_identity_decisions.append({
+                            "identity_id": identity.identity_id,
+                            "identity_label": identity.label,
+                            "canonical_mention_index": None,
+                            "eligible": False,
+                            "decision_reasons": ["identity_has_no_canonical_anchor"],
+                        })
+                        continue
+
                     anchor_meta = candidate_metadata(
-                        quote_index, identity.canonical_mention_index,
-                        entities, tokens, quotes, registry,
-                        local_radius=local_radius,
+                        quote_index, anchor_index, entities, tokens, quotes,
+                        registry, local_radius=local_radius,
                     )
                     anchor_decision = candidate_policy_decision(
                         anchor_meta, policy, "A+B"
                     )
-                    if not anchor_decision["included"]:
+                    score_row = anchor_scores_for_context.get(identity.identity_id)
+                    if score_row is None and anchor_decision["included"]:
+                        unrepresented_global_identity_ids.append(identity.identity_id)
+                        decision_reasons = list(anchor_decision["decision_reasons"])
+                        decision_reasons.append("canonical_anchor_embedding_unavailable")
+                        anchor_decision = {
+                            **anchor_decision,
+                            "included": False,
+                            "decision_reasons": decision_reasons,
+                        }
+
+                    identity_audit_row = {
+                        "identity_id": identity.identity_id,
+                        "identity_label": identity.label,
+                        "identity_is_anonymous": identity.label is None,
+                        "canonical_mention_index": anchor_index,
+                        "canonical_mention_text": str(entities[anchor_index][3]),
+                        "canonical_category": str(entities[anchor_index][2]),
+                        "eligible": bool(anchor_decision["included"]),
+                        "priority_penalty": anchor_decision["priority_penalty"],
+                        "decision_reasons": list(anchor_decision["decision_reasons"]),
+                        "raw_model_logit": (
+                            float(score_row["raw_score"]) if score_row else None
+                        ),
+                        "adjusted_identity_score": (
+                            float(score_row["raw_score"])
+                            + float(anchor_decision["priority_penalty"])
+                            if score_row else None
+                        ),
+                        "anchor_embedding_context_index": (
+                            score_row.get("anchor_embedding_context_index")
+                            if score_row else None
+                        ),
+                        "anchor_embedding_representations_considered": (
+                            score_row.get("anchor_embedding_representations_considered")
+                            if score_row else 0
+                        ),
+                        "score_source": (
+                            score_row.get("score_source") if score_row else None
+                        ),
+                    }
+                    tier_b_identity_decisions.append(identity_audit_row)
+                    if not anchor_decision["included"] or score_row is None:
                         continue
-                    best_member = max(
-                        member_rows,
-                        key=lambda item: (item["adjusted_score"], -item["mention_index"]),
+
+                    adjusted_score = (
+                        float(score_row["raw_score"])
+                        + float(anchor_decision["priority_penalty"])
                     )
-                    score = float(best_member["adjusted_score"])
-                    existing = per_identity.get(identity_id)
-                    if existing is None or score > existing["score"]:
-                        per_identity[identity_id] = {
-                            "identity_id": identity_id,
+                    existing = per_identity.get(identity.identity_id)
+                    if existing is None or adjusted_score > existing["score"]:
+                        per_identity[identity.identity_id] = {
+                            "identity_id": identity.identity_id,
                             "identity_label": identity.label,
                             "identity_is_anonymous": identity.label is None,
-                            "score": score,
-                            "raw_logit": float(best_member["raw_logit"]),
-                            "priority_penalty": float(best_member["penalty"]),
-                            "winning_member_mention_index": int(best_member["mention_index"]),
-                            "canonical_mention_index": int(identity.canonical_mention_index),
-                            "member_candidate_count": len(member_rows),
-                            "has_reporting_link": any(
-                                row["has_reporting_link"] for row in member_rows
+                            "score": adjusted_score,
+                            "raw_logit": float(score_row["raw_score"]),
+                            "priority_penalty": float(anchor_decision["priority_penalty"]),
+                            "winning_member_mention_index": int(anchor_index),
+                            "canonical_mention_index": int(anchor_index),
+                            "member_candidate_count": 1,
+                            "has_reporting_link": bool(
+                                existing and existing.get("has_reporting_link")
                             ),
-                            "reporting_evidence": [
-                                row for row in member_rows if row["has_reporting_link"]
-                            ],
                             "decision_reasons": list(anchor_decision["decision_reasons"]),
                             "candidate_tier": "B",
-                            "anchor_is_quoted": identity.canonical_is_quoted,
-                            "anchor_is_pronominal": identity.canonical_is_pronominal,
+                            "score_source": "cross_context_canonical_anchor",
+                            "anchor_embedding_context_index": score_row.get(
+                                "anchor_embedding_context_index"
+                            ),
+                            "anchor_embedding_representations_considered": score_row.get(
+                                "anchor_embedding_representations_considered", 0
+                            ),
                         }
-                    else:
-                        existing["member_candidate_count"] += len(member_rows)
-                        existing["has_reporting_link"] = bool(
-                            existing["has_reporting_link"]
-                            or any(row["has_reporting_link"] for row in member_rows)
-                        )
+                    elif existing is not None:
                         existing["candidate_tier"] = "A+B"
+                        existing["canonical_mention_index"] = int(anchor_index)
+                        existing["score_source"] = "max_of_local_and_global_anchor"
 
             probability_rows = _softmax_identity_scores(per_identity)
             if not probability_rows:
@@ -779,19 +783,12 @@ def run_character_identity_variant(
                     "selected_entity_index": None,
                     "selection_reason": "no_eligible_identity_candidates",
                     "reporting_override": False,
-                    "unrepresented_global_identity_count": (
-                        sum(1 for item in registry.identities.values()
-                            if item.is_established and not item.is_narrator)
-                        - len(member_scores_by_identity)
-                        if tier == "A+B" else 0
+                    "tier_b_identity_decisions": tier_b_identity_decisions,
+                    "unrepresented_global_identity_count": len(
+                        unrepresented_global_identity_ids
                     ),
-                    "unrepresented_global_identity_ids": (
-                        sorted(
-                            identity_id for identity_id, item in registry.identities.items()
-                            if item.is_established and not item.is_narrator
-                            and identity_id not in member_scores_by_identity
-                        )
-                        if tier == "A+B" else []
+                    "unrepresented_global_identity_ids": sorted(
+                        unrepresented_global_identity_ids
                     ),
                 })
                 continue
@@ -844,19 +841,12 @@ def run_character_identity_variant(
                     row for identity_id in reporter_ids
                     for row in reporting_identity_evidence[identity_id]
                 ],
-                "unrepresented_global_identity_count": (
-                    sum(1 for item in registry.identities.values()
-                        if item.is_established and not item.is_narrator)
-                    - len(member_scores_by_identity)
-                    if tier == "A+B" else 0
+                "tier_b_identity_decisions": tier_b_identity_decisions,
+                "unrepresented_global_identity_count": len(
+                    unrepresented_global_identity_ids
                 ),
-                "unrepresented_global_identity_ids": (
-                    sorted(
-                        identity_id for identity_id, item in registry.identities.items()
-                        if item.is_established and not item.is_narrator
-                        and identity_id not in member_scores_by_identity
-                    )
-                    if tier == "A+B" else []
+                "unrepresented_global_identity_ids": sorted(
+                    unrepresented_global_identity_ids
                 ),
             })
 
