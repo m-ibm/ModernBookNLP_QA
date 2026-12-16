@@ -1122,6 +1122,179 @@ def main() -> int:
         context_window_tokens=args.no_anchor_context_tokens,
     )
 
+    identity_variant_summary_rows = []
+    if captured.get("character_identity_variants"):
+        registry_path = output_dir / "character_identity_registry.json"
+        registry_path.write_text(
+            json.dumps(
+                {
+                    "identity_bootstrap": (
+                        "LitBankCoref with all quote speaker pointers set to None "
+                        "and pronominalCorefOnly=False"
+                    ),
+                    "registry": captured["character_identity_registry"],
+                    "neutral_coreference_assignments": captured[
+                        "neutral_identity_assignments"
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        decision_path = output_dir / "character_identity_decisions.csv"
+        candidate_path = output_dir / "character_identity_candidates.jsonl"
+        turn_path = output_dir / "character_identity_turn_state_audit.jsonl"
+        decision_rows = []
+        with (
+            candidate_path.open("w", encoding="utf-8") as candidate_out,
+            turn_path.open("w", encoding="utf-8") as turn_out,
+        ):
+            for variant_key, variant in captured[
+                "character_identity_variants"
+            ].items():
+                suffix = variant_key
+                write_entities(
+                    output_dir / f"{args.book_id}.identity_{suffix}.entities",
+                    entities,
+                    variant["assignments"],
+                )
+                write_quotes(
+                    output_dir / f"{args.book_id}.identity_{suffix}.quotes",
+                    tokens,
+                    quotes,
+                    variant["speaker_mentions"],
+                    entities,
+                    variant["assignments"],
+                )
+                variant_book = nlp.get_syntax(
+                    tokens,
+                    entities,
+                    variant["assignments"],
+                    variant["genders"],
+                )
+                (output_dir / f"{args.book_id}.identity_{suffix}.book").write_text(
+                    json.dumps(variant_book, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+
+                qmetric = variant["metrics"]["quote_speaker_coreference"]["all_aligned"]
+                fpmetric = variant["metrics"][
+                    "first_person_pronouns_inside_aligned_quotes"
+                ]
+                quote_audits = variant["quote_audits"]
+                selected_count = sum(
+                    1 for row in quote_audits
+                    if row.get("selected_entity_index") is not None
+                )
+                candidate_counts = [
+                    int(row.get("candidate_count", 0)) for row in quote_audits
+                ]
+                mean_candidates = (
+                    sum(candidate_counts) / len(candidate_counts)
+                    if candidate_counts else 0.0
+                )
+                identity_variant_summary_rows.append({
+                    "variant": variant_key,
+                    "eligibility_policy": variant["policy"],
+                    "candidate_tier": variant["tier"],
+                    "quotes_total": len(quotes),
+                    "quotes_with_speaker": selected_count,
+                    "speaker_pointer_coverage": selected_count / max(1, len(quotes)),
+                    "mean_identity_candidates": mean_candidates,
+                    "quote_speaker_aligned_n": qmetric["oracle"]["n"],
+                    "quote_speaker_b3_f1": qmetric["oracle"]["f1"],
+                    "quote_speaker_delta_from_baseline": qmetric["delta_f1"],
+                    "first_person_n": fpmetric["oracle"]["n"],
+                    "first_person_b3_f1": fpmetric["oracle"]["f1"],
+                    "first_person_delta_from_baseline": fpmetric["delta_f1"],
+                    "reporting_subject_overrides": sum(
+                        1 for row in quote_audits
+                        if row.get("reporting_override")
+                    ),
+                    "vocative_turn_inferences": len(variant["turn_state_audit"]),
+                    "unrepresented_global_identity_total": sum(
+                        int(row.get("unrepresented_global_identity_count", 0))
+                        for row in quote_audits
+                    ),
+                })
+                for row in quote_audits:
+                    decision_rows.append({
+                        "variant": variant_key,
+                        **row,
+                    })
+                for row in variant["candidate_audits"]:
+                    candidate_out.write(json.dumps({
+                        "variant": variant_key,
+                        **row,
+                    }, ensure_ascii=False) + "\n")
+                for row in variant["turn_state_audit"]:
+                    turn_out.write(json.dumps({
+                        "variant": variant_key,
+                        **row,
+                    }, ensure_ascii=False) + "\n")
+
+        if decision_rows:
+            with decision_path.open("w", encoding="utf-8", newline="") as decision_out:
+                writer = csv.DictWriter(
+                    decision_out,
+                    fieldnames=list(decision_rows[0]),
+                    extrasaction="ignore",
+                )
+                writer.writeheader()
+                writer.writerows(decision_rows)
+
+        summary_path = output_dir / "character_identity_variant_summary.csv"
+        if identity_variant_summary_rows:
+            with summary_path.open("w", encoding="utf-8", newline="") as summary_out:
+                writer = csv.DictWriter(
+                    summary_out,
+                    fieldnames=list(identity_variant_summary_rows[0]),
+                )
+                writer.writeheader()
+                writer.writerows(identity_variant_summary_rows)
+
+        identity_report = [
+            "# Character-identity attribution ablation",
+            "",
+            "Identity clusters were bootstrapped with quote speaker pointers set to None and pronominalCorefOnly=False. The maintained reference is used only for evaluation.",
+            "",
+            "| Variant | Pointer coverage | Mean identities/quote | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Reporting overrides | Turn inferences |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for row in identity_variant_summary_rows:
+            identity_report.append(
+                f"| {row['variant']} | {100*row['speaker_pointer_coverage']:.1f}% "
+                f"| {row['mean_identity_candidates']:.1f} "
+                f"| {100*row['quote_speaker_b3_f1']:.2f}% "
+                f"| {100*row['quote_speaker_delta_from_baseline']:+.2f} pp "
+                f"| {100*row['first_person_b3_f1']:.2f}% "
+                f"| {100*row['first_person_delta_from_baseline']:+.2f} pp "
+                f"| {row['reporting_subject_overrides']} "
+                f"| {row['vocative_turn_inferences']} |"
+            )
+        identity_report.extend([
+            "",
+            "## Files",
+            "",
+            "- character_identity_registry.json: neutral-bootstrap identity clusters, mention membership, labels and canonical anchors.",
+            "- character_identity_decisions.csv: one selected identity/speaker decision per quote and variant.",
+            "- character_identity_candidates.jsonl: per-quote, per-context candidate pools, excluded/downweighted reasons, raw and adjusted logits, identity scores and reporting evidence.",
+            "- character_identity_turn_state_audit.jsonl: only conservative vocative-based response inferences.",
+            "- Book.identity_<variant>.entities, .quotes, .book: complete downstream outputs for each variant.",
+            "",
+            "Tier A+B adds established identities represented by at least one member mention in the ModernBERT context for that quote. A global identity with no in-context member representation cannot be scored by the current mention-pair model; these cases are counted rather than assigned fabricated scores. Remote canonical anchors are still used as the returned speaker pointer when another member of that identity supplies the score.",
+            "",
+            "Reporting-subject overrides require a unique syntactic subject linked to a nearby quote by the configurable reporting-predicate inventory. Turn-state inference only fills unresolved quotes when the preceding attributed quote ends in a question mark, contains exactly one PERSON vocative linked to another established identity, and the next quote follows within the configured token gap. It never overrides a model-selected speaker.",
+            "",
+            "These are within-book, maintained-reference diagnostics. They do not establish cross-book accuracy or justify changing default production behaviour.",
+        ])
+        (output_dir / "character_identity_variant_report.md").write_text(
+            "\n".join(identity_report) + "\n",
+            encoding="utf-8",
+        )
+
     summary = {
         "experiment": "oracle-speaker coreference ablation",
         "baseline": (
