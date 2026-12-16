@@ -1806,6 +1806,7 @@ def main() -> int:
                     "character_identity_registry.json",
                     "character_identity_decisions.csv",
                     "character_identity_candidates.jsonl",
+                    "character_identity_candidate_recall.json",
                     "character_identity_turn_state_audit.jsonl",
                     "character_identity_variant_summary.csv",
                     "character_identity_variant_report.md",
