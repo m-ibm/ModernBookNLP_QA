@@ -837,6 +837,8 @@ def _install_coref_hook(
                     )
 
                     for event in turn_state_audit:
+                        if not event.get("applied"):
+                            continue
                         qrow = variant["quote_audits"][event["quote_index"]]
                         qrow.update({
                             "selected_entity_index": event[
