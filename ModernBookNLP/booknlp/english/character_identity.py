@@ -976,7 +976,10 @@ def apply_conservative_vocative_turn_state(
             prop, ner_type = _parts(category)
             if ner_type != "PER" or prop == "PRON":
                 continue
-            if start > prev_end or end < prev_start or start < 0 or end >= len(tokens):
+            if (
+                start < prev_start or end > prev_end
+                or start < 0 or end >= len(tokens)
+            ):
                 continue
             vocative_tokens = []
             for token_index in range(start, end + 1):
