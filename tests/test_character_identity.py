@@ -59,6 +59,20 @@ class CharacterIdentityTests(unittest.TestCase):
         self.assertIsNone(registry.identities["anonymous:0"].label)
         self.assertIsNone(registry.identities["anonymous:1"].label)
 
+    def test_same_nominal_surface_does_not_merge_distinct_identity_clusters(self):
+        entities = [
+            (1, 2, "NOM_PER", "the boss"),
+            (10, 11, "NOM_PER", "the boss"),
+        ]
+        registry = build_character_identity_registry(
+            entities, [21, 22], self.tokens, self.quotes
+        )
+        first = registry.identity_for_mention(0)
+        second = registry.identity_for_mention(1)
+        self.assertNotEqual(first.identity_id, second.identity_id)
+        self.assertIsNone(first.label)
+        self.assertIsNone(second.label)
+
     def test_coref_zero_is_narrator_not_unknown(self):
         entities = [(1, 1, "PRON_PER", "I")]
         registry = build_character_identity_registry(
