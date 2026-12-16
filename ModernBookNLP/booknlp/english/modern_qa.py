@@ -487,13 +487,34 @@ class GraphQuotationAttribution:
                     st = batch["st"].to(self.device)
                     et = batch["et"].to(self.device)
     
+                    self.model.current_batch_index = int(batch_index)
                     out = self.model(g, input_ids, att_mask, st, et)
     
                     for bs, scores in enumerate(out):
                         this_context_index = context_graph_index
                         context_index_map[(batch_index, bs)] = this_context_index
                         context_graph_index += 1
+
                         if scores.numel() == 0:
+                            # A quote graph can have no mention nodes. Preserve an
+                            # empty candidate record so Tier A+B can still score
+                            # the quote representation against global anchors.
+                            if self.capture_candidate_scores:
+                                quote_ids_empty = [
+                                    self._parse_id(item[0]) if item else None
+                                    for item in g.quote_ids[bs]
+                                ]
+                                for quote_index in quote_ids_empty:
+                                    if quote_index is None or quote_index < 0:
+                                        continue
+                                    self.last_candidate_score_audit.append({
+                                        "quote_index": int(quote_index),
+                                        "context_graph_index": int(this_context_index),
+                                        "candidate_entity_indices": [],
+                                        "candidate_logits": [],
+                                        "model_candidate_logits": [],
+                                        "candidate_features": [],
+                                    })
                             continue
     
                         # `is_pred[bs]` / `quote_ids[bs]` are both indexed over
