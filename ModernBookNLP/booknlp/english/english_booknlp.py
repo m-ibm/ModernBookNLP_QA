@@ -171,6 +171,9 @@ class EnglishBookNLP:
                         min_speaker_margin=model_params.get(
                             "modern_qa_min_speaker_margin", 0.0
                         ),
+                        speaker_ranking_mode=model_params.get(
+                            "modern_qa_speaker_ranking_mode", "model"
+                        ),
                     )
                 else : 
                     self.quote_attrib=QuotationAttribution(self.quoteAttribModel)
