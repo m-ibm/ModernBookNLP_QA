@@ -448,12 +448,6 @@ def run_character_identity_variant(
     the identity's canonical anchor. Identities with no in-context embedding are
     counted and audited rather than assigned an invented score.
     """
-    import math
-    from .dialogue_context_ranking import (
-        build_quote_position_index,
-        candidate_dialogue_features,
-    )
-
     if policy not in {"strict_exclusion", "downweighted"}:
         raise ValueError("policy must be strict_exclusion or downweighted")
     if tier not in {"A", "A+B"}:
@@ -462,7 +456,6 @@ def run_character_identity_variant(
     registry = build_character_identity_registry(
         entities, identity_assignments, tokens, quotes
     )
-    position_index = build_quote_position_index(quotes)
     by_quote: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
     for record in score_audit:
         q_index = int(record["quote_index"])
