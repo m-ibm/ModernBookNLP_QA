@@ -966,6 +966,29 @@ def main() -> int:
         ),
     )
     parser.add_argument("--allow-non-pronominal-coref", action="store_true")
+    parser.add_argument(
+        "--character-identity-experiments",
+        action="store_true",
+        help=(
+            "Run strict/downweighted × Tier A/A+B identity variants after one "
+            "ModernBERT pass; performs a speaker-neutral coreference bootstrap "
+            "and captures all mention logits."
+        ),
+    )
+    parser.add_argument(
+        "--character-local-radius",
+        type=int,
+        default=200,
+        help="Token radius for Tier A local candidates (default: 200).",
+    )
+    parser.add_argument(
+        "--reporting-verbs",
+        default="",
+        help=(
+            "Optional comma-separated reporting predicate lemmas. Empty uses "
+            "the package's default speech-verb inventory."
+        ),
+    )
     args = parser.parse_args()
 
     threshold_grid = []
@@ -987,6 +1010,11 @@ def main() -> int:
             "and --min-speaker-margin at their defaults (0.0)."
         )
 
+    reporting_verbs = sorted({
+        item.strip().casefold()
+        for item in args.reporting_verbs.split(",")
+        if item.strip()
+    })
     source = args.source.expanduser().resolve()
     reference_csv = args.reference_csv.expanduser().resolve()
     output_dir = args.output_dir.expanduser().resolve()
@@ -995,6 +1023,8 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     if args.no_anchor_context_tokens < 0:
         parser.error("--no-anchor-context-tokens must be non-negative")
+    if args.character_local_radius < 0:
+        parser.error("--character-local-radius must be non-negative")
 
     from booknlp.english.english_booknlp import EnglishBookNLP
     from booknlp.english.litbank_quote import QuoteTagger
@@ -1018,11 +1048,19 @@ def main() -> int:
             0.0 if threshold_grid else args.min_speaker_margin
         ),
         "modern_qa_speaker_ranking_mode": args.speaker_ranking_mode,
+        "modern_qa_capture_candidate_scores": bool(
+            args.character_identity_experiments
+        ),
+        "modern_qa_reporting_verbs": reporting_verbs or None,
         "pronominalCorefOnly": not args.allow_non_pronominal_coref,
     }
     nlp = EnglishBookNLP(model_params)
     captured = _install_coref_hook(
-        nlp, reference_csv, threshold_grid=threshold_grid
+        nlp,
+        reference_csv,
+        threshold_grid=threshold_grid,
+        character_identity_experiments=args.character_identity_experiments,
+        character_local_radius=args.character_local_radius,
     )
 
     # BookNLP writes diagnostic pickles into ./examples; isolate those files.
