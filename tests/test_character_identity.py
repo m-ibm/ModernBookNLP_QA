@@ -159,12 +159,13 @@ class CharacterIdentityTests(unittest.TestCase):
                 {"has_local_reporting_relation": False},
             ],
         }]
+        variant_quotes = [(5, 8)]
         strict_a = run_character_identity_variant(
-            entities, assignments, self.tokens, self.quotes,
+            entities, assignments, self.tokens, variant_quotes,
             score_audit, "strict_exclusion", "A", local_radius=5,
         )
         strict_ab = run_character_identity_variant(
-            entities, assignments, self.tokens, self.quotes,
+            entities, assignments, self.tokens, variant_quotes,
             score_audit, "strict_exclusion", "A+B", local_radius=5,
         )
         self.assertEqual(strict_a["predictions"], [0])
