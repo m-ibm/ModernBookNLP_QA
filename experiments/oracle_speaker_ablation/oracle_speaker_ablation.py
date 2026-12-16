@@ -617,7 +617,11 @@ def write_no_anchor_quote_audit(
     return len(unresolved), len(audit_rows)
 
 
-def _install_coref_hook(nlp: Any, reference_csv: Path) -> dict[str, Any]:
+def _install_coref_hook(
+    nlp: Any,
+    reference_csv: Path,
+    threshold_grid: list[tuple[float, float]] | None = None,
+) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
 
@@ -660,6 +664,65 @@ def _install_coref_hook(nlp: Any, reference_csv: Path) -> dict[str, Any]:
             raw_entities, quotes, alignment, baseline_mentions, oracle_mentions,
             baseline_assignments, oracle_assignments
         )
+
+        # Evaluate many confidence policies using this single ModernBERT pass.
+        # Re-run only LitBankCoref over independent deep copies for each pair.
+        threshold_grid_rows = []
+        diagnostics = getattr(nlp.quote_attrib, "last_attribution_diagnostics", [])
+        if threshold_grid:
+            if len(diagnostics) != len(quotes):
+                raise RuntimeError(
+                    "Threshold grid requires one ModernBERT diagnostic per quote; "
+                    f"got {len(diagnostics)} diagnostics for {len(quotes)} quotes."
+                )
+            for min_probability, min_margin in threshold_grid:
+                trial_mentions = []
+                accepted_count = 0
+                for quote_index, diagnostic in enumerate(diagnostics):
+                    candidate = diagnostic.get("top_candidate_entity_index")
+                    probability = diagnostic.get("top_probability")
+                    margin = diagnostic.get("probability_margin")
+                    accepted = (
+                        candidate is not None
+                        and probability is not None
+                        and margin is not None
+                        and float(probability) >= min_probability
+                        and float(margin) >= min_margin
+                    )
+                    if accepted:
+                        trial_mentions.append(int(candidate))
+                        accepted_count += 1
+                    else:
+                        trial_mentions.append(None)
+
+                trial_entities = copy.deepcopy(raw_entities)
+                trial_refs = copy.deepcopy(raw_refs)
+                trial_genders = copy.deepcopy(raw_genders)
+                trial_assignments = original_tag(
+                    tokens, trial_entities, trial_refs, trial_genders,
+                    trial_mentions, quotes
+                )
+                trial_metrics = calculate_metrics(
+                    raw_entities, quotes, alignment, baseline_mentions,
+                    trial_mentions, baseline_assignments, trial_assignments
+                )
+                quote_metric = trial_metrics["quote_speaker_coreference"]["all_aligned"]
+                fp_metric = trial_metrics["first_person_pronouns_inside_aligned_quotes"]
+                threshold_grid_rows.append({
+                    "min_speaker_probability": min_probability,
+                    "min_speaker_margin": min_margin,
+                    "accepted_pointers": accepted_count,
+                    "abstained_pointers": len(quotes) - accepted_count,
+                    "pointer_coverage": accepted_count / max(1, len(quotes)),
+                    "aligned_quote_count": quote_metric["baseline"]["n"],
+                    "quote_speaker_baseline_f1": quote_metric["baseline"]["f1"],
+                    "quote_speaker_thresholded_f1": quote_metric["oracle"]["f1"],
+                    "quote_speaker_delta_f1": quote_metric["oracle"]["f1"] - quote_metric["baseline"]["f1"],
+                    "first_person_count": fp_metric["baseline"]["n"],
+                    "first_person_baseline_f1": fp_metric["baseline"]["f1"],
+                    "first_person_thresholded_f1": fp_metric["oracle"]["f1"],
+                    "first_person_delta_f1": fp_metric["oracle"]["f1"] - fp_metric["baseline"]["f1"],
+                })
         captured.update({
             "tokens": tokens,
             "entities": raw_entities,
@@ -672,6 +735,7 @@ def _install_coref_hook(nlp: Any, reference_csv: Path) -> dict[str, Any]:
             "alignment": alignment,
             "alignment_summary": alignment_summary,
             "metrics": metrics,
+            "threshold_grid": threshold_grid_rows,
         })
         return baseline_assignments
 
@@ -714,8 +778,36 @@ def main() -> int:
         default="model",
         help="Use original ModernBERT logits or opt-in dialogue-context reranking.",
     )
+    parser.add_argument(
+        "--threshold-grid",
+        default="",
+        help=(
+            "Comma-separated min_probability:min_margin pairs, e.g. "
+            "'0:0,0.25:0.05,0.40:0.10,0.55:0.20'. "
+            "Runs all policies after one attribution pass."
+        ),
+    )
     parser.add_argument("--allow-non-pronominal-coref", action="store_true")
     args = parser.parse_args()
+
+    threshold_grid = []
+    if args.threshold_grid.strip():
+        for item in args.threshold_grid.split(","):
+            try:
+                probability_text, margin_text = item.split(":", 1)
+                probability, margin = float(probability_text), float(margin_text)
+            except (ValueError, TypeError) as exc:
+                parser.error(f"Invalid --threshold-grid item {item!r}; expected p:m")
+            if not (0.0 <= probability <= 1.0 and 0.0 <= margin <= 1.0):
+                parser.error("Threshold-grid values must both be between 0 and 1")
+            pair = (probability, margin)
+            if pair not in threshold_grid:
+                threshold_grid.append(pair)
+    if threshold_grid and (args.min_speaker_probability != 0.0 or args.min_speaker_margin != 0.0):
+        parser.error(
+            "--threshold-grid performs its own sweep; leave --min-speaker-probability "
+            "and --min-speaker-margin at their defaults (0.0)."
+        )
 
     source = args.source.expanduser().resolve()
     reference_csv = args.reference_csv.expanduser().resolve()
@@ -741,13 +833,19 @@ def main() -> int:
         "spacy_model": args.spacy_model,
         "modern_qa": True,
         "direct_qa": bool(args.direct_qa),
-        "modern_qa_min_speaker_probability": args.min_speaker_probability,
-        "modern_qa_min_speaker_margin": args.min_speaker_margin,
+        "modern_qa_min_speaker_probability": (
+            0.0 if threshold_grid else args.min_speaker_probability
+        ),
+        "modern_qa_min_speaker_margin": (
+            0.0 if threshold_grid else args.min_speaker_margin
+        ),
         "modern_qa_speaker_ranking_mode": args.speaker_ranking_mode,
         "pronominalCorefOnly": not args.allow_non_pronominal_coref,
     }
     nlp = EnglishBookNLP(model_params)
-    captured = _install_coref_hook(nlp, reference_csv)
+    captured = _install_coref_hook(
+        nlp, reference_csv, threshold_grid=threshold_grid
+    )
 
     # BookNLP writes diagnostic pickles into ./examples; isolate those files.
     runtime_dir = output_dir / ".oracle_runtime"
@@ -790,6 +888,15 @@ def main() -> int:
         json.dumps(oracle_book, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     write_alignment(output_dir / "oracle_speaker_alignment.csv", captured["alignment"])
+    if captured.get("threshold_grid"):
+        grid_path = output_dir / "speaker_pointer_threshold_grid.csv"
+        with grid_path.open("w", encoding="utf-8", newline="") as grid_out:
+            writer = csv.DictWriter(
+                grid_out, fieldnames=list(captured["threshold_grid"][0])
+            )
+            writer.writeheader()
+            writer.writerows(captured["threshold_grid"])
+        print(f"Speaker-pointer threshold grid written: {grid_path}")
     no_anchor_quote_count, no_anchor_audit_rows = write_no_anchor_quote_audit(
         output_dir / "no_anchor_quote_audit.csv",
         tokens,
@@ -810,6 +917,11 @@ def main() -> int:
         "configuration": model_params,
         "experiment_settings": {
             "no_anchor_audit_context_window_tokens": args.no_anchor_context_tokens,
+            "speaker_ranking_mode": args.speaker_ranking_mode,
+            "threshold_grid": [
+                {"min_speaker_probability": p, "min_speaker_margin": m}
+                for p, m in threshold_grid
+            ],
         },
         "no_anchor_quote_audit": {
             "unanchored_aligned_quotes": no_anchor_quote_count,
