@@ -77,10 +77,13 @@ def _is_quoted(start: int, end: int, tokens: Sequence[Any],
                quotes: Sequence[tuple[int, int]]) -> bool:
     if start < 0 or end < start or end >= len(tokens):
         return True
-    if bool(_token_attr(tokens[start], "inQuote", "in_quote", default=False)):
-        return True
-    if bool(_token_attr(tokens[end], "inQuote", "in_quote", default=False)):
-        return True
+    for index in {start, end}:
+        value = _token_attr(tokens[index], "inQuote", "in_quote", default=False)
+        if isinstance(value, str):
+            if value.strip().casefold() in {"true", "1", "yes"}:
+                return True
+        elif bool(value):
+            return True
     return any(start <= int(q_end) and end >= int(q_start)
                for q_start, q_end in quotes)
 
@@ -93,15 +96,27 @@ def _is_pronominal_mention(entity: Sequence[Any], tokens: Sequence[Any]) -> bool
     if int(start) < 0 or int(end) >= len(tokens) or int(end) < int(start):
         return False
     # A nominal span such as "someone" can have a PRON syntactic head.
+    heads = []
     for index in range(int(start), int(end) + 1):
         token = tokens[index]
         head = int(_token_attr(token, "dephead", "syntactic_head_ID",
                                default=index))
         if head < int(start) or head > int(end):
-            pos = str(_token_attr(token, "pos", "POS_tag", default="")).upper()
-            if pos == "PRON":
-                return True
-    return False
+            heads.append(index)
+    if not heads:
+        # Single-token/root mentions commonly point to themselves.
+        heads = [
+            index for index in range(int(start), int(end) + 1)
+            if int(_token_attr(tokens[index], "dephead", "syntactic_head_ID",
+                               default=index)) == index
+        ]
+    if not heads:
+        heads = [int(start)]
+    return any(
+        str(_token_attr(tokens[index], "pos", "POS_tag", default="")).upper()
+        == "PRON"
+        for index in heads
+    )
 
 
 def build_character_identity_registry(
@@ -776,7 +791,6 @@ def run_character_identity_variant(
                     "candidate_count": 0,
                     "candidate_rows": [],
                     "mention_decisions": mention_decisions,
-                    "tier_b_identity_decisions": tier_b_identity_decisions,
                     "top_probability": 0.0,
                     "selected_probability": 0.0,
                     "selected_identity_id": None,
@@ -829,7 +843,6 @@ def run_character_identity_variant(
                     for row in probability_rows
                 ],
                 "mention_decisions": mention_decisions,
-                "tier_b_identity_decisions": tier_b_identity_decisions,
                 "top_probability": float(top_probability),
                 "selected_probability": float(selected_probability),
                 "probability_margin": float(probability_margin),
