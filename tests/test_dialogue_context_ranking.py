@@ -61,6 +61,20 @@ class DialogueContextRankingTests(unittest.TestCase):
         self.assertFalse(features["is_potential_speaker"])
         self.assertLess(features["logit_bias"], -4.0)
 
+    def test_pronominal_nominal_is_not_a_stable_speaker_candidate(self):
+        tokens = make_tokens(12)
+        tokens[8].pos = "PRON"
+        tokens[8].dephead = 10
+        tokens[8].deprel = "nsubj"
+        tokens[10].lemma = "say"
+        tokens[10].pos = "VERB"
+        quotes = [(4, 5)]
+        entities = [(8, 8, "NOM_PER", "someone")]
+        features = candidate_dialogue_features(0, 0, quotes, entities, tokens)
+        self.assertTrue(features["is_pronominal_head"])
+        self.assertFalse(features["is_potential_speaker"])
+        self.assertIsNone(features["reporting_verb"])
+
     def test_reporting_verb_must_be_closest_to_target_quote(self):
         tokens = make_tokens(20)
         tokens[7].dephead = 9
