@@ -6,6 +6,8 @@ from booknlp.english.character_identity import (
     build_character_identity_registry,
     candidate_metadata,
     candidate_policy_decision,
+    run_character_identity_variant,
+    apply_conservative_vocative_turn_state,
 )
 
 
@@ -134,6 +136,113 @@ class CharacterIdentityTests(unittest.TestCase):
         self.assertEqual(result["coref:3"]["score"], 2.0)
         self.assertEqual(result["coref:3"]["member_candidate_count"], 2)
         self.assertEqual(result["coref:3"]["canonical_mention_index"], 0)
+
+
+    def test_identity_variant_compares_tiers_and_returns_canonical_mention(self):
+        entities = [
+            (1, 1, "PROP_PER", "Borlú"),
+            (4, 4, "PRON_PER", "he"),
+            (40, 40, "PROP_PER", "Gadlem"),
+            (10, 10, "PRON_PER", "you"),
+        ]
+        assignments = [3, 3, 4, 5]
+        score_audit = [{
+            "quote_index": 0,
+            "context_graph_index": 0,
+            "candidate_entity_indices": [0, 1, 2, 3],
+            "candidate_logits": [1.5, 2.5, 0.8, 4.0],
+            "model_candidate_logits": [1.5, 2.5, 0.8, 4.0],
+            "candidate_features": [
+                {"has_local_reporting_relation": False},
+                {"has_local_reporting_relation": False},
+                {"has_local_reporting_relation": False},
+                {"has_local_reporting_relation": False},
+            ],
+        }]
+        strict_a = run_character_identity_variant(
+            entities, assignments, self.tokens, self.quotes,
+            score_audit, "strict_exclusion", "A", local_radius=5,
+        )
+        strict_ab = run_character_identity_variant(
+            entities, assignments, self.tokens, self.quotes,
+            score_audit, "strict_exclusion", "A+B", local_radius=5,
+        )
+        self.assertEqual(strict_a["predictions"], [0])
+        self.assertEqual(strict_ab["predictions"], [0])
+        self.assertEqual(strict_a["quote_audits"][0]["selected_identity_id"], "coref:3")
+        # The remote, established identity enters A+B but not A.
+        self.assertEqual(strict_a["quote_audits"][0]["candidate_count"], 1)
+        self.assertEqual(strict_ab["quote_audits"][0]["candidate_count"], 2)
+
+    def test_unique_reporting_subject_overrides_model_ranking(self):
+        entities = [
+            (1, 1, "PROP_PER", "Borlú"),
+            (8, 8, "PROP_PER", "Gadlem"),
+        ]
+        score_audit = [{
+            "quote_index": 0,
+            "context_graph_index": 0,
+            "candidate_entity_indices": [0, 1],
+            "candidate_logits": [0.1, 5.0],
+            "model_candidate_logits": [0.1, 5.0],
+            "candidate_features": [
+                {"has_local_reporting_relation": True,
+                 "reporting_verb": "say", "reporting_verb_index": 12},
+                {"has_local_reporting_relation": False},
+            ],
+        }]
+        result = run_character_identity_variant(
+            entities, [3, 4], self.tokens, self.quotes,
+            score_audit, "strict_exclusion", "A", local_radius=20,
+        )
+        self.assertEqual(result["predictions"], [0])
+        self.assertEqual(
+            result["quote_audits"][0]["selection_reason"],
+            "unique_syntactic_reporting_subject",
+        )
+
+    def test_vocative_turn_state_only_fills_unresolved_immediate_response(self):
+        tokens = make_tokens(24)
+        tokens[2].deprel = "vocative"
+        tokens[3].text = "?"
+        tokens[6].text = "Yes"
+        quotes = [(0, 3), (6, 8)]
+        entities = [
+            (10, 10, "PROP_PER", "Borlú"),
+            (2, 2, "PROP_PER", "Gadlem"),
+            (14, 14, "PROP_PER", "Gadlem"),
+        ]
+        registry = build_character_identity_registry(
+            entities, [3, 4, 4], tokens, quotes
+        )
+        predictions, audit = apply_conservative_vocative_turn_state(
+            [0, None], entities, tokens, quotes, registry
+        )
+        self.assertEqual(predictions, [0, 2])
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(
+            audit[0]["reason"],
+            "unresolved_immediate_response_to_unique_vocative",
+        )
+
+    def test_vocative_turn_state_does_not_override_existing_prediction(self):
+        tokens = make_tokens(24)
+        tokens[2].deprel = "vocative"
+        tokens[3].text = "?"
+        quotes = [(0, 3), (6, 8)]
+        entities = [
+            (10, 10, "PROP_PER", "Borlú"),
+            (2, 2, "PROP_PER", "Gadlem"),
+            (14, 14, "PROP_PER", "Gadlem"),
+        ]
+        registry = build_character_identity_registry(
+            entities, [3, 4, 4], tokens, quotes
+        )
+        predictions, audit = apply_conservative_vocative_turn_state(
+            [0, 2], entities, tokens, quotes, registry
+        )
+        self.assertEqual(predictions, [0, 2])
+        self.assertEqual(audit, [])
 
 
 if __name__ == "__main__":
