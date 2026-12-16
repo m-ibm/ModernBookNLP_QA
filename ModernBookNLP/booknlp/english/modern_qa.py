@@ -300,6 +300,7 @@ class GraphQuotationAttribution:
         min_speaker_probability: float = 0.0,
         min_speaker_margin: float = 0.0,
         speaker_ranking_mode: str = "model",
+        capture_candidate_scores: bool = False,
     ):
 
         (
@@ -313,6 +314,8 @@ class GraphQuotationAttribution:
                 "speaker_ranking_mode must be 'model' or 'dialogue_context'"
             )
         self.speaker_ranking_mode = speaker_ranking_mode
+        self.capture_candidate_scores = bool(capture_candidate_scores)
+        self.last_candidate_score_audit = []
         self.last_attribution_diagnostics = []
         self.model = ModernQA(MODEL_CONFIG)
         if not is_direct : 
@@ -391,6 +394,7 @@ class GraphQuotationAttribution:
         the largest quote index actually observed in `quote_ids`.
         """
 
+        self.last_candidate_score_audit = []
         # K does not matter here, we use it for compatibility with the training-time graph builder
         graphs = build_inference_graph(quotes, entities, tokens, self.aligner, N=2000, S=512, K=200)
         quote_position_index = build_quote_position_index(quotes)
@@ -547,6 +551,28 @@ class GraphQuotationAttribution:
                                     "candidate_count": candidate_count,
                                     "context_graph_index": this_context_index,
                                 }
+
+                            if self.capture_candidate_scores:
+                                # Preserve all scored candidate logits in memory for
+                                # the identity/candidate ablation. The model is run
+                                # only once; downstream variants reuse these values.
+                                self.last_candidate_score_audit.append({
+                                    "quote_index": int(qg),
+                                    "context_graph_index": int(this_context_index),
+                                    "candidate_entity_indices": [
+                                        int(entity_index) if entity_index is not None else None
+                                        for entity_index in m_gidx
+                                    ],
+                                    "candidate_logits": [
+                                        float(value) for value in scores[quote_row].detach().float().cpu().tolist()
+                                    ],
+                                    "model_candidate_logits": [
+                                        float(value) for value in model_scores[quote_row].detach().float().cpu().tolist()
+                                    ],
+                                    "candidate_features": [
+                                        dict(feature) for feature in context_feature_rows[quote_row]
+                                    ],
+                                })
 
                             if audit_path:
                                 candidate_count = int(probs.size(1))
