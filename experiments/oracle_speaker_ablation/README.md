@@ -195,7 +195,7 @@ The four variants are:
 | Variant dimension | Setting 1 | Setting 2 |
 |---|---|---|
 | Mention policy | `strict_exclusion`: exclude pronominal and quoted mentions from ordinary speaker candidacy | `downweighted`: retain them with explicit logit penalties (pronouns −3, quoted mentions −4; both penalties apply when both conditions hold) |
-| Candidate tier | `A`: local candidates within the configured radius | `A+B`: Tier A plus established character identities represented by at least one member mention in the current ModernBERT context |
+| Candidate tier | `A`: local candidates within the configured radius | `A+B`: Tier A plus one global canonical anchor for every established character identity |
 
 Tier A candidates are unquoted, non-pronominal PERSON mentions. A nominal description is eligible only when its identity is already supported by the neutral coreference bootstrap or it has a direct local reporting-subject relation to the quote. Tier A groups eligible mention scores by character identity and returns one canonical mention for that identity.
 
