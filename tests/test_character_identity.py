@@ -331,5 +331,28 @@ class CharacterIdentityTests(unittest.TestCase):
 
 
 
+    def test_downweighted_policy_keeps_mentions_inside_target_quote(self):
+        entities = [
+            (1, 1, "PROP_PER", "Borlú"),
+            (21, 21, "PRON_PER", "you"),
+        ]
+        registry = build_character_identity_registry(
+            entities, [3, 3], self.tokens, self.quotes
+        )
+        metadata = candidate_metadata(
+            0, 1, entities, self.tokens, self.quotes, registry
+        )
+        strict = candidate_policy_decision(metadata, "strict_exclusion", "A")
+        downweighted = candidate_policy_decision(metadata, "downweighted", "A")
+        self.assertFalse(strict["included"])
+        self.assertIn("inside_target_quote", strict["decision_reasons"])
+        self.assertTrue(downweighted["included"])
+        self.assertAlmostEqual(downweighted["priority_penalty"], -7.0)
+        self.assertIn(
+            "inside_target_quote_lower_priority",
+            downweighted["decision_reasons"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
