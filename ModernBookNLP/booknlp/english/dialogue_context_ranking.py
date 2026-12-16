@@ -7,6 +7,7 @@ model original logits; use dialogue_context only for ablation.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from typing import Any
 
 SPEECH_VERBS = {
@@ -49,12 +50,24 @@ def _mention_head(start: int, end: int, tokens: list[Any]):
     return min(heads) if heads else None
 
 
+def build_quote_position_index(quotes: list[tuple[int, int]]) -> dict[str, tuple]:
+    """Build sorted quote-start/end indexes for repeated local linkage checks."""
+    preceding = tuple(sorted(
+        (int(end), index) for index, (_start, end) in enumerate(quotes)
+    ))
+    following = tuple(sorted(
+        (int(start), index) for index, (start, _end) in enumerate(quotes)
+    ))
+    return {"preceding": preceding, "following": following}
+
+
 def _quote_link_for_reporting_verb(
     quote_index: int,
     verb_index: int,
     quotes: list[tuple[int, int]],
     tokens: list[Any],
     reporting_window: int,
+    quote_position_index: dict[str, tuple] | None = None,
 ):
     """Associate a speech verb with the nearest quote in a plausible direction.
 
@@ -67,31 +80,27 @@ def _quote_link_for_reporting_verb(
     if q_start <= verb_index <= q_end:
         return False
 
+    position_index = quote_position_index or build_quote_position_index(quotes)
+    previous_positions = position_index["preceding"]
+    next_positions = position_index["following"]
     options = []
-    preceding = [
-        (int(end), qi)
-        for qi, (_start, end) in enumerate(quotes)
-        if int(end) < verb_index
-    ]
-    if preceding:
-        nearest_end, nearest_index = max(preceding)
+
+    previous_index = bisect_left(previous_positions, (verb_index, -1)) - 1
+    if previous_index >= 0:
+        nearest_end, nearest_quote_index = previous_positions[previous_index]
         gap = verb_index - nearest_end
         if gap <= reporting_window:
-            options.append((gap, nearest_index))
+            options.append((gap, nearest_quote_index))
 
-    following = [
-        (int(start), qi)
-        for qi, (start, _end) in enumerate(quotes)
-        if int(start) > verb_index
-    ]
-    if following:
-        nearest_start, nearest_index = min(following)
+    next_index = bisect_right(next_positions, (verb_index, len(quotes) + 1))
+    if next_index < len(next_positions):
+        nearest_start, nearest_quote_index = next_positions[next_index]
         gap = nearest_start - verb_index
         if gap <= reporting_window:
             verb_sentence = _get(tokens[verb_index], "sentence_id", "sentence_ID", default=None)
             quote_sentence = _get(tokens[nearest_start], "sentence_id", "sentence_ID", default=None)
             if verb_sentence is not None and verb_sentence == quote_sentence:
-                options.append((gap, nearest_index))
+                options.append((gap, nearest_quote_index))
 
     if not options:
         return False
@@ -108,6 +117,7 @@ def candidate_dialogue_features(
     entities: list[tuple[Any, ...]],
     tokens: list[Any],
     reporting_window: int = 14,
+    quote_position_index: dict[str, tuple] | None = None,
 ) -> dict[str, Any]:
     """Return auditable position/reporting features and an additive logit bias."""
     q_start, q_end = map(int, quotes[quote_index])
@@ -146,7 +156,8 @@ def candidate_dialogue_features(
                 pos = str(_get(verb, "pos", "POS_tag", default="")).upper()
                 if lemma in SPEECH_VERBS and (pos.startswith("V") or not pos):
                     if _quote_link_for_reporting_verb(
-                        quote_index, parent_index, quotes, tokens, reporting_window
+                        quote_index, parent_index, quotes, tokens, reporting_window,
+                        quote_position_index,
                     ):
                         linked_verb = lemma
                         linked_verb_index = parent_index
