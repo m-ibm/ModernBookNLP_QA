@@ -138,6 +138,7 @@ def build_character_identity_registry(
         identity_id = f"coref:{value}" if kind == "coref" else f"anonymous:{value}"
         props: Counter[str] = Counter()
         noms: Counter[str] = Counter()
+        properish_noms: Counter[str] = Counter()
         aliases: Counter[str] = Counter()
         canonical_candidates: list[tuple[int, int, int]] = []
 
@@ -156,6 +157,12 @@ def build_character_identity_registry(
                 props[surface] += 1
             elif prop == "NOM" and not pronominal:
                 noms[surface] += 1
+                if any(
+                    str(_token_attr(tokens[token_index], "pos", "POS_tag", default="")).upper()
+                    == "PROPN"
+                    for token_index in range(int(start), int(end) + 1)
+                ):
+                    properish_noms[surface] += 1
             if not quoted and not pronominal and prop in {"PROP", "NOM"}:
                 # Prefer proper names, then descriptions; within class prefer
                 # longer spans, then the first occurrence.
@@ -168,11 +175,16 @@ def build_character_identity_registry(
         if props:
             label = props.most_common(1)[0][0]
             label_kind = "proper"
-        elif noms and len(members) >= 2:
+        elif noms and (len(members) >= 2 or properish_noms):
             # A description can name a character when it belongs to an
-            # independently established multi-mention identity. A lone
-            # generic mention ("the woman") remains anonymous.
-            label, label_evidence_count = noms.most_common(1)[0]
+            # independently established multi-mention identity, or when its
+            # syntactic head is a proper noun (e.g. "The Beast"). A lone
+            # generic common-noun description ("the woman", "the boss")
+            # remains anonymous.
+            if properish_noms:
+                label, label_evidence_count = properish_noms.most_common(1)[0]
+            else:
+                label, label_evidence_count = noms.most_common(1)[0]
             label_kind = "descriptive"
         else:
             label_evidence_count = 0
