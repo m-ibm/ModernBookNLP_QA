@@ -154,6 +154,8 @@ class ModernQA(nn.Module) :
         )
 
         self.special_ids = torch.LongTensor([50280, 50282, 50283, 50281, 50284])
+        self.capture_candidate_embeddings = False
+        self.last_embedding_audit = []
 
     def _get_input_embeddings(self, g, input_ids, att_mask,  st, et) : 
         
@@ -180,11 +182,38 @@ class ModernQA(nn.Module) :
         quote_x = x[g.node_types==1]#[g.is_pred]
         m_x = x[g.node_types==2]#[g.is_pred]
         
-        
         embs = []
-        for bs in range(g.batch_q.max()+1) : 
+        batch_count = int(g.batch_q.max().item()) + 1 if g.batch_q.numel() else 0
+        for bs in range(batch_count):
             qx = quote_x[g.batch_q==bs]#[g.is_pred[bs]] #[q, H]
             mx = m_x[g.batch_m==bs]#[g.is_pred[bs]] # [m,H]]
+
+            if self.capture_candidate_embeddings:
+                def parse_graph_id(value):
+                    if value is None:
+                        return None
+                    if isinstance(value, (list, tuple)):
+                        if not value:
+                            return None
+                        value = value[0]
+                    if value is None:
+                        return None
+                    return int(str(value).split("_", 1)[1])
+
+                quote_ids = [parse_graph_id(value) for value in g.quote_ids[bs]]
+                mention_ids = [parse_graph_id(value) for value in g.mention_ids[bs]]
+                if len(quote_ids) != qx.size(0) or len(mention_ids) != mx.size(0):
+                    raise RuntimeError(
+                        "ModernQA embedding audit IDs do not align with quote/mention nodes"
+                    )
+                self.last_embedding_audit.append({
+                    "batch_index": int(getattr(self, "current_batch_index", -1)),
+                    "graph_in_batch_index": int(bs),
+                    "quote_indices": quote_ids,
+                    "quote_embeddings": qx.detach().float().cpu(),
+                    "mention_indices": mention_ids,
+                    "mention_embeddings": mx.detach().float().cpu(),
+                })
 
             qx_rep = qx.repeat_interleave(mx.size(0), dim=0)   # [q*m, H]
 
@@ -316,6 +345,7 @@ class GraphQuotationAttribution:
             )
         self.speaker_ranking_mode = speaker_ranking_mode
         self.capture_candidate_scores = bool(capture_candidate_scores)
+        self.last_candidate_embedding_audit = []
         self.reporting_verbs = (
             {str(verb).casefold() for verb in reporting_verbs}
             if reporting_verbs else None
@@ -323,6 +353,7 @@ class GraphQuotationAttribution:
         self.last_candidate_score_audit = []
         self.last_attribution_diagnostics = []
         self.model = ModernQA(MODEL_CONFIG)
+        self.model.capture_candidate_embeddings = self.capture_candidate_scores
         if not is_direct : 
             model_path = os.path.join(MODEL_PATH, "ModernBERT_T2000.safetensors")
             if not os.path.exists(model_path) : 
@@ -400,6 +431,8 @@ class GraphQuotationAttribution:
         """
 
         self.last_candidate_score_audit = []
+        self.last_candidate_embedding_audit = []
+        self.model.last_embedding_audit = []
         # K does not matter here, we use it for compatibility with the training-time graph builder
         graphs = build_inference_graph(quotes, entities, tokens, self.aligner, N=2000, S=512, K=200)
         quote_position_index = build_quote_position_index(quotes)
@@ -441,6 +474,7 @@ class GraphQuotationAttribution:
             raise ValueError("MODERNBOOKNLP_QA_AUDIT_TOP_K must be an integer") from exc
         audit_rows = []
         context_graph_index = 0
+        context_index_map = {}
 
         device_type = 'cuda' if 'cuda' in self.device else 'cpu'
         
@@ -456,6 +490,9 @@ class GraphQuotationAttribution:
                     out = self.model(g, input_ids, att_mask, st, et)
     
                     for bs, scores in enumerate(out):
+                        this_context_index = context_graph_index
+                        context_index_map[(batch_index, bs)] = this_context_index
+                        context_graph_index += 1
                         if scores.numel() == 0:
                             continue
     
@@ -527,9 +564,6 @@ class GraphQuotationAttribution:
                             # evidence of a discriminative choice.
                             second_values = torch.zeros_like(top_vals)
                             margin_values = torch.zeros_like(top_vals)
-
-                        this_context_index = context_graph_index
-                        context_graph_index += 1
 
                         for quote_row, (qg, val, local, second_probability, margin) in enumerate(
                             zip(
@@ -737,6 +771,18 @@ class GraphQuotationAttribution:
         self.last_attribution_diagnostics = [
             diagnostics_by_quote[index] for index in range(size)
         ]
+        if self.capture_candidate_scores:
+            embedding_records = []
+            for record in self.model.last_embedding_audit:
+                key = (
+                    int(record["batch_index"]),
+                    int(record["graph_in_batch_index"]),
+                )
+                embedding_records.append({
+                    **record,
+                    "context_graph_index": context_index_map.get(key),
+                })
+            self.last_candidate_embedding_audit = embedding_records
 
         if audit_path:
             audit_file = os.path.abspath(os.path.expanduser(audit_path))
