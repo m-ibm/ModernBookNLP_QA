@@ -30,7 +30,7 @@ class CharacterIdentityTests(unittest.TestCase):
             (16, 17, "NOM_PER", "The Beast"),
         ]
         registry = build_character_identity_registry(
-            entities, [3, 3, 3, 8], self.tokens, self.quotes
+            entities, [3, 3, 3, 8, 8], self.tokens, self.quotes
         )
         boss = registry.identity_for_mention(1)
         beast = registry.identity_for_mention(3)
@@ -81,6 +81,7 @@ class CharacterIdentityTests(unittest.TestCase):
         soft = candidate_policy_decision(metadata, "downweighted", "A")
         self.assertFalse(strict["included"])
         self.assertIn("pronominal_mention_excluded", strict["decision_reasons"])
+        self.assertIn("quoted_mention_excluded", strict["decision_reasons"])
         self.assertTrue(soft["included"])
         self.assertLess(soft["priority_penalty"], 0)
 
