@@ -22,6 +22,8 @@ class CharacterIdentity:
     canonical_mention_index: int | None = None
     canonical_is_quoted: bool = False
     is_narrator: bool = False
+    is_established: bool = False
+    canonical_is_pronominal: bool = False
     aliases: list[str] = field(default_factory=list)
     label_evidence_count: int = 0
 
@@ -45,9 +47,11 @@ class CharacterIdentityRegistry:
                     "label": item.label,
                     "label_kind": item.label_kind,
                     "is_narrator": item.is_narrator,
+                    "is_established": item.is_established,
                     "member_mention_indices": list(item.member_mention_indices),
                     "canonical_mention_index": item.canonical_mention_index,
                     "canonical_is_quoted": item.canonical_is_quoted,
+                    "canonical_is_pronominal": item.canonical_is_pronominal,
                     "aliases": list(item.aliases),
                     "label_evidence_count": item.label_evidence_count,
                 }
@@ -163,10 +167,10 @@ def build_character_identity_registry(
         if props:
             label = props.most_common(1)[0][0]
             label_kind = "proper"
-        elif noms and noms.most_common(1)[0][1] >= 2:
-            # A single generic description ("the woman") is not enough to
-            # name an identity. Repetition within one resolved cluster is
-            # evidence for a stable character label ("The Beast").
+        elif noms and len(members) >= 2:
+            # A description can name a character when it belongs to an
+            # independently established multi-mention identity. A lone
+            # generic mention ("the woman") remains anonymous.
             label, label_evidence_count = noms.most_common(1)[0]
             label_kind = "descriptive"
         else:
@@ -174,6 +178,7 @@ def build_character_identity_registry(
 
         canonical = None
         canonical_is_quoted = False
+        canonical_is_pronominal = False
         if canonical_candidates:
             canonical_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
             canonical = canonical_candidates[0][2]
@@ -190,6 +195,9 @@ def build_character_identity_registry(
                     int(entities[canonical][0]), int(entities[canonical][1]),
                     tokens, quotes
                 )
+                canonical_is_pronominal = _is_pronominal_mention(
+                    entities[canonical], tokens
+                )
 
         coref_id: Any = value if kind == "coref" else None
         item = CharacterIdentity(
@@ -203,6 +211,8 @@ def build_character_identity_registry(
             canonical_mention_index=canonical,
             canonical_is_quoted=canonical_is_quoted,
             is_narrator=(kind == "coref" and value == "0"),
+            is_established=(len(members) > 1 or bool(label)),
+            canonical_is_pronominal=canonical_is_pronominal,
             aliases=[surface for surface, _count in aliases.most_common()],
             label_evidence_count=(
                 props.most_common(1)[0][1] if props else label_evidence_count
@@ -248,6 +258,8 @@ def candidate_metadata(
         "identity_id": identity.identity_id if identity else None,
         "identity_label": identity.label if identity else None,
         "identity_is_anonymous": bool(identity and not identity.label),
+        "identity_is_established": bool(identity and identity.is_established),
+        "identity_is_narrator": bool(identity and identity.is_narrator),
         "canonical_mention_index": (
             identity.canonical_mention_index if identity else None
         ),
@@ -281,39 +293,61 @@ def candidate_policy_decision(
 
     if not metadata["is_person"]:
         reasons.append("not_person")
+    elif metadata.get("identity_is_narrator", False):
+        reasons.append("narrator_identity_not_speaker_candidate")
     elif tier == "A":
         if not metadata["is_local"]:
             reasons.append("outside_local_radius")
-        elif metadata["position"] == "overlap":
+        if metadata["position"] == "overlap":
             reasons.append("inside_target_quote")
-        elif policy == "strict_exclusion" and metadata["is_quoted"]:
-            reasons.append("quoted_mention_excluded")
-        elif policy == "strict_exclusion" and metadata["is_pronominal"]:
-            reasons.append("pronominal_mention_excluded")
-        elif metadata["is_nominal"] and not (
+        if policy == "strict_exclusion":
+            if metadata["is_quoted"]:
+                reasons.append("quoted_mention_excluded")
+            if metadata["is_pronominal"]:
+                reasons.append("pronominal_mention_excluded")
+        else:
+            if metadata["is_pronominal"]:
+                penalty -= 3.0
+                reasons.append("pronominal_lower_priority")
+            if metadata["is_quoted"]:
+                penalty -= 4.0
+                reasons.append("quoted_lower_priority")
+        if metadata["is_nominal"] and not (
             metadata["has_reporting_link"] or metadata["identity_has_name"]
         ):
             reasons.append("unresolved_nominal_description")
+        excluded_reasons = {
+            "outside_local_radius", "inside_target_quote",
+            "quoted_mention_excluded", "pronominal_mention_excluded",
+            "unresolved_nominal_description",
+        }
+        included = not any(reason in excluded_reasons for reason in reasons)
+    else:
+        if not metadata.get("identity_is_established", False):
+            reasons.append("identity_not_established")
+        elif metadata.get("identity_is_narrator", False):
+            reasons.append("narrator_identity_not_speaker_candidate")
+        elif metadata.get("mention_index") != metadata.get("canonical_mention_index"):
+            reasons.append("not_canonical_identity_anchor")
         else:
-            included = True
-            if policy == "downweighted":
+            if policy == "strict_exclusion":
+                if metadata["is_quoted"]:
+                    reasons.append("quoted_anchor_excluded")
+                if metadata["is_pronominal"]:
+                    reasons.append("pronominal_anchor_excluded")
+            else:
                 if metadata["is_pronominal"]:
                     penalty -= 3.0
-                    reasons.append("pronominal_lower_priority")
+                    reasons.append("pronominal_anchor_lower_priority")
                 if metadata["is_quoted"]:
                     penalty -= 4.0
-                    reasons.append("quoted_lower_priority")
-    else:
-        # Tier B is identity-based: one canonical anchor per established
-        # identity. Remote anchors are represented by their identity record;
-        # the scorer must supply a cross-context anchor score before selection.
-        if metadata["identity_id"] is None:
-            reasons.append("no_character_identity")
-        elif metadata["canonical_mention_index"] is None:
-            reasons.append("identity_has_no_anchor")
-        else:
-            included = True
-            reasons.append("canonical_character_anchor")
+                    reasons.append("quoted_anchor_lower_priority")
+            included = not any(
+                reason in {"quoted_anchor_excluded", "pronominal_anchor_excluded"}
+                for reason in reasons
+            )
+            if included:
+                reasons.append("canonical_character_anchor")
 
     return {
         "included": included,
