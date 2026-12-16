@@ -654,6 +654,8 @@ def _install_coref_hook(
     nlp: Any,
     reference_csv: Path,
     threshold_grid: list[tuple[float, float]] | None = None,
+    character_identity_experiments: bool = False,
+    character_local_radius: int = 200,
 ) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
@@ -697,6 +699,143 @@ def _install_coref_hook(
             raw_entities, quotes, alignment, baseline_mentions, oracle_mentions,
             baseline_assignments, oracle_assignments
         )
+
+        identity_variant_outputs = {}
+        identity_registry_audit = None
+        neutral_identity_assignments = None
+        if character_identity_experiments:
+            from booknlp.english.character_identity import (
+                build_character_identity_registry,
+                run_character_identity_variant,
+                apply_conservative_vocative_turn_state,
+            )
+
+            score_audit = getattr(
+                nlp.quote_attrib, "last_candidate_score_audit", None
+            )
+            if not score_audit:
+                raise RuntimeError(
+                    "Character identity experiments were enabled, but ModernQA "
+                    "did not capture candidate scores. Check "
+                    "modern_qa_capture_candidate_scores."
+                )
+
+            # Build identities with no predicted speaker pointer. This avoids
+            # using the same quote's first-person speaker link as evidence for
+            # the identity that will be used to re-score that quote.
+            identity_entities = copy.deepcopy(raw_entities)
+            identity_refs = copy.deepcopy(raw_refs)
+            identity_genders = copy.deepcopy(raw_genders)
+            coref_model = nlp.litbank_coref.model
+            previous_pronominal_only = coref_model.pronominalCorefOnly
+            coref_model.pronominalCorefOnly = False
+            try:
+                neutral_identity_assignments = original_tag(
+                    tokens,
+                    identity_entities,
+                    identity_refs,
+                    identity_genders,
+                    [None] * len(quotes),
+                    quotes,
+                )
+            finally:
+                coref_model.pronominalCorefOnly = previous_pronominal_only
+
+            neutral_registry = build_character_identity_registry(
+                raw_entities, neutral_identity_assignments, tokens, quotes
+            )
+            identity_registry_audit = neutral_registry.to_audit_dict()
+
+            for policy in ("strict_exclusion", "downweighted"):
+                for tier in ("A", "A+B"):
+                    variant = run_character_identity_variant(
+                        raw_entities,
+                        neutral_identity_assignments,
+                        tokens,
+                        quotes,
+                        score_audit,
+                        policy,
+                        tier,
+                        local_radius=character_local_radius,
+                    )
+                    variant_mentions, turn_state_audit = (
+                        apply_conservative_vocative_turn_state(
+                            variant["predictions"],
+                            raw_entities,
+                            tokens,
+                            quotes,
+                            variant["registry"],
+                            variant["quote_audits"],
+                        )
+                    )
+
+                    for event in turn_state_audit:
+                        qrow = variant["quote_audits"][event["quote_index"]]
+                        qrow.update({
+                            "selected_entity_index": event[
+                                "selected_canonical_mention_index"
+                            ],
+                            "selected_identity_id": event[
+                                "inferred_addressee_identity_id"
+                            ],
+                            "selected_identity_label": event[
+                                "inferred_addressee_label"
+                            ],
+                            "selection_reason": event["reason"],
+                            "turn_state_inferred": True,
+                            "turn_state_evidence": event,
+                            "abstained": False,
+                        })
+                    for qrow in variant["quote_audits"]:
+                        qrow.setdefault("turn_state_inferred", False)
+
+                    trial_entities = copy.deepcopy(raw_entities)
+                    trial_refs = copy.deepcopy(raw_refs)
+                    trial_genders = copy.deepcopy(raw_genders)
+                    trial_assignments = original_tag(
+                        tokens,
+                        trial_entities,
+                        trial_refs,
+                        trial_genders,
+                        variant_mentions,
+                        quotes,
+                    )
+                    trial_metrics = calculate_metrics(
+                        raw_entities,
+                        quotes,
+                        alignment,
+                        baseline_mentions,
+                        variant_mentions,
+                        baseline_assignments,
+                        trial_assignments,
+                    )
+
+                    from booknlp.english.gender_inference_model_1 import GenderEM
+                    trial_gender_model = GenderEM(
+                        tokens=tokens,
+                        entities=trial_entities,
+                        refs=trial_refs,
+                        genders=nlp.gender_cats,
+                        hyperparameterFile=nlp.gender_hyperparameterFile,
+                    )
+                    trial_final_genders = trial_gender_model.update_gender_from_coref(
+                        copy.deepcopy(raw_genders),
+                        trial_entities,
+                        trial_assignments,
+                    )
+
+                    variant_key = f"{policy}_{tier.replace('+', '_plus_')}"
+                    identity_variant_outputs[variant_key] = {
+                        "policy": policy,
+                        "tier": tier,
+                        "speaker_mentions": list(variant_mentions),
+                        "assignments": list(trial_assignments),
+                        "genders": trial_final_genders,
+                        "metrics": trial_metrics,
+                        "quote_audits": variant["quote_audits"],
+                        "candidate_audits": variant["candidate_audits"],
+                        "turn_state_audit": turn_state_audit,
+                    }
 
         # Evaluate many confidence policies using this single ModernBERT pass.
         # Re-run only LitBankCoref over independent deep copies for each pair.
@@ -769,6 +908,12 @@ def _install_coref_hook(
             "alignment_summary": alignment_summary,
             "metrics": metrics,
             "threshold_grid": threshold_grid_rows,
+            "character_identity_variants": identity_variant_outputs,
+            "character_identity_registry": identity_registry_audit,
+            "neutral_identity_assignments": (
+                list(neutral_identity_assignments)
+                if neutral_identity_assignments is not None else None
+            ),
         })
         return baseline_assignments
 
