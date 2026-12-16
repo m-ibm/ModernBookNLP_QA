@@ -64,7 +64,10 @@ from booknlp.english.speaker_pointer_confidence import (
     evaluate_speaker_pointer,
     validate_confidence_thresholds,
 )
-from booknlp.english.dialogue_context_ranking import candidate_dialogue_features
+from booknlp.english.dialogue_context_ranking import (
+    build_quote_position_index,
+    candidate_dialogue_features,
+)
 import torch.nn as nn 
 from transformers import ModernBertModel
 import torch_geometric.nn as conv_nn
@@ -390,6 +393,7 @@ class GraphQuotationAttribution:
 
         # K does not matter here, we use it for compatibility with the training-time graph builder
         graphs = build_inference_graph(quotes, entities, tokens, self.aligner, N=2000, S=512, K=200)
+        quote_position_index = build_quote_position_index(quotes)
         if self.is_direct : 
             graphs = to_direct_input(graphs)
         print(f'Processing {len(graphs)} inputs')
@@ -481,6 +485,7 @@ class GraphQuotationAttribution:
                                         feature = candidate_dialogue_features(
                                             int(quote_index), int(entity_index),
                                             quotes, entities, tokens,
+                                            quote_position_index=quote_position_index,
                                         )
                                     scores[quote_row, local_index] += float(
                                         feature.get("logit_bias", 0.0)
