@@ -706,6 +706,7 @@ def _install_coref_hook(
         if character_identity_experiments:
             from booknlp.english.character_identity import (
                 build_character_identity_registry,
+                build_global_character_anchor_scores,
                 run_character_identity_variant,
                 apply_conservative_vocative_turn_state,
             )
@@ -746,6 +747,66 @@ def _install_coref_hook(
             )
             identity_registry_audit = neutral_registry.to_audit_dict()
 
+            embedding_audit = getattr(
+                nlp.quote_attrib, "last_candidate_embedding_audit", None
+            )
+            if not embedding_audit:
+                raise RuntimeError(
+                    "Character identity experiments were enabled, but quote/mention "
+                    "embeddings were not captured. Check ModernQA candidate embedding capture."
+                )
+            import torch
+
+            identity_scorer_model = nlp.quote_attrib.model
+            identity_scorer_device = next(
+                identity_scorer_model.proj.parameters()
+            ).device
+
+            def score_identity_pairs(quote_vectors, anchor_vectors):
+                if not quote_vectors:
+                    return []
+                quote_batch = torch.stack([
+                    vector.detach().float().cpu()
+                    if torch.is_tensor(vector) else torch.as_tensor(vector).float()
+                    for vector in quote_vectors
+                ]).to(identity_scorer_device)
+                anchor_batch = torch.stack([
+                    vector.detach().float().cpu()
+                    if torch.is_tensor(vector) else torch.as_tensor(vector).float()
+                    for vector in anchor_vectors
+                ]).to(identity_scorer_device)
+                with torch.no_grad():
+                    pair_features = torch.cat(
+                        (quote_batch, anchor_batch), dim=-1
+                    )
+                    values = identity_scorer_model.proj(pair_features).squeeze(-1)
+                return values.detach().float().cpu().tolist()
+
+            global_anchor_scores = build_global_character_anchor_scores(
+                neutral_registry,
+                embedding_audit,
+                score_identity_pairs,
+            )
+            identity_embedding_stats = {
+                "embedding_context_count": len(embedding_audit),
+                "quote_embedding_count": sum(
+                    len(record.get("quote_indices", []))
+                    for record in embedding_audit
+                ),
+                "mention_embedding_count": sum(
+                    len(record.get("mention_indices", []))
+                    for record in embedding_audit
+                ),
+                "quote_context_anchor_score_count": sum(
+                    len(identity_rows)
+                    for context_rows in global_anchor_scores.values()
+                    for identity_rows in context_rows.values()
+                ),
+                "quote_context_count_with_global_anchor_scores": sum(
+                    len(context_rows) for context_rows in global_anchor_scores.values()
+                ),
+            }
+
             for policy in ("strict_exclusion", "downweighted"):
                 for tier in ("A", "A+B"):
                     variant = run_character_identity_variant(
@@ -757,6 +818,7 @@ def _install_coref_hook(
                         policy,
                         tier,
                         local_radius=character_local_radius,
+                        global_anchor_scores=global_anchor_scores,
                     )
                     variant_mentions, turn_state_audit = (
                         apply_conservative_vocative_turn_state(
@@ -913,6 +975,10 @@ def _install_coref_hook(
             "neutral_identity_assignments": (
                 list(neutral_identity_assignments)
                 if neutral_identity_assignments is not None else None
+            ),
+            "identity_embedding_stats": (
+                identity_embedding_stats
+                if character_identity_experiments else None
             ),
         })
         return baseline_assignments
