@@ -178,7 +178,7 @@ def build_character_identity_registry(
                     for token_index in range(int(start), int(end) + 1)
                 ):
                     properish_noms[surface] += 1
-            if not quoted and not pronominal and prop in {"PROP", "NOM"}:
+            if ner_type == "PER" and not quoted and not pronominal and prop in {"PROP", "NOM"}:
                 # Prefer proper names, then descriptions; within class prefer
                 # longer spans, then the first occurrence.
                 priority = 0 if prop == "PROP" else 1
