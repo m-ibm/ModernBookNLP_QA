@@ -279,10 +279,10 @@ class OracleSpeakerTests(unittest.TestCase):
         )
         self.assertNotIn("candidate_pool_identity_ids", hit["quotes"][0])
         self.assertEqual(
-            hit["quotes"][0]["reference_matching_entity_indices"], [0]
+            hit["quotes"][0]["reference_matching_entity_count"], 1
         )
         self.assertEqual(
-            hit["quotes"][0]["reference_registry_identity_ids"], ["coref:31"]
+            hit["quotes"][0]["reference_registry_identity_count"], 1
         )
 
     def test_candidate_recall_does_not_credit_ambiguous_reference_alias(self):
