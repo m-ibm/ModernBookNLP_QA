@@ -1622,6 +1622,21 @@ def main() -> int:
                     "candidate_recall_hits": recall_overall[
                         "candidate_recall_hits"
                     ],
+                    "selected_identity_correct_count": recall_overall[
+                        "selected_identity_correct_count"
+                    ],
+                    "candidate_pool_hit_but_selected_wrong": recall_overall[
+                        "candidate_pool_hit_but_selected_wrong"
+                    ],
+                    "selected_identity_top1_accuracy": recall_overall[
+                        "selected_identity_top1_accuracy"
+                    ],
+                    "selected_identity_accuracy_given_identity_detected": recall_overall[
+                        "selected_identity_accuracy_given_identity_detected"
+                    ],
+                    "selected_identity_accuracy_given_candidate_hit": recall_overall[
+                        "selected_identity_accuracy_given_candidate_hit"
+                    ],
                     "reference_identity_detection_coverage": recall_overall[
                         "reference_identity_detection_coverage"
                     ],
@@ -1670,6 +1685,21 @@ def main() -> int:
                         ),
                         "candidate_recall_hits": recall_metrics.get(
                             "candidate_recall_hits", 0
+                        ),
+                        "selected_identity_correct_count": recall_metrics.get(
+                            "selected_identity_correct_count", 0
+                        ),
+                        "candidate_pool_hit_but_selected_wrong": recall_metrics.get(
+                            "candidate_pool_hit_but_selected_wrong", 0
+                        ),
+                        "selected_identity_top1_accuracy": recall_metrics.get(
+                            "selected_identity_top1_accuracy", 0.0
+                        ),
+                        "selected_identity_accuracy_given_identity_detected": recall_metrics.get(
+                            "selected_identity_accuracy_given_identity_detected", 0.0
+                        ),
+                        "selected_identity_accuracy_given_candidate_hit": recall_metrics.get(
+                            "selected_identity_accuracy_given_candidate_hit", 0.0
                         ),
                         "reference_identity_detection_coverage": recall_metrics.get(
                             "reference_identity_detection_coverage", 0.0
@@ -1748,8 +1778,8 @@ def main() -> int:
             f"scored {captured['identity_embedding_stats']['quote_context_anchor_score_count']} "
             "global identity anchors across quote contexts.",
             "",
-            "| Variant | Coverage | Mean IDs | Median | P95 | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Candidate recall* | End-to-end recall | Identity detection | Reporting overrides | Turn inferences |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Variant | Coverage | Mean IDs | Median | P95 | Quote-speaker B³ F1 | Δ vs baseline | First-person B³ F1 | Δ vs baseline | Candidate recall* | End-to-end recall | Selected top-1 | Identity detection | Reporting overrides | Turn inferences |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for row in identity_variant_summary_rows:
             identity_report.append(
@@ -1763,6 +1793,7 @@ def main() -> int:
                 f"| {100*row['first_person_delta_from_baseline']:+.2f} pp "
                 f"| {100*row['candidate_recall_given_identity_detected']:.1f}% "
                 f"| {100*row['end_to_end_candidate_recall']:.1f}% "
+                f"| {100*row['selected_identity_top1_accuracy']:.1f}% "
                 f"| {100*row['reference_identity_detection_coverage']:.1f}% "
                 f"| {row['reporting_subject_overrides']} "
                 f"| {row['vocative_turn_inferences']} |"
