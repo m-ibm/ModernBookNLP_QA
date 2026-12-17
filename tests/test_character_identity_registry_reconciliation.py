@@ -45,6 +45,39 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
         self.assertEqual(first.label, "Tyador Borlú")
         self.assertEqual(first.canonical_mention_index, 1)
 
+    def test_identical_names_in_distinct_clusters_are_not_auto_merged(self):
+        entities = [
+            (1, 2, "PROP_PER", "John Smith"),
+            (10, 11, "PROP_PER", "John Smith"),
+        ]
+        for index in (1, 2, 10, 11):
+            self.tokens[index].pos = "PROPN"
+        registry = self._build(entities, [11, 12], [101, 102])
+        self.assertNotEqual(
+            registry.identity_for_mention(0).identity_id,
+            registry.identity_for_mention(1).identity_id,
+        )
+
+    def test_repeated_distinctive_nominal_can_be_local_candidate(self):
+        entities = [
+            (1, 2, "NOM_PER", "the crop-haired one"),
+            (10, 11, "NOM_PER", "the crop-haired one"),
+        ]
+        registry = self._build(entities, [11, 11], [-1, -1])
+        identity = registry.identity_for_mention(0)
+        self.assertEqual(identity.label, "the crop-haired one")
+        self.assertTrue(identity.is_established)
+        self.assertFalse(identity.has_clean_named_anchor)
+        metadata = candidate_metadata(
+            0, 0, entities, self.tokens, self.quotes, registry
+        )
+        decision = candidate_policy_decision(metadata, "strict_exclusion", "A")
+        self.assertTrue(decision["included"])
+        global_decision = candidate_policy_decision(
+            metadata, "strict_exclusion", "A+B"
+        )
+        self.assertFalse(global_decision["included"])
+
     def test_shared_given_name_is_not_used_as_unique_alias(self):
         entities = [
             (1, 2, "PROP_PER", "John Smith"),
