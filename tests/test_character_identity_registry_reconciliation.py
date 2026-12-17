@@ -140,6 +140,14 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
         self.assertNotEqual(pronoun.identity_id, gadlem.identity_id)
         self.assertTrue(pronoun.identity_conflict)
         self.assertEqual(registry.conflicted_coref_cluster_count, 1)
+        metadata = candidate_metadata(
+            0, 2, entities, self.tokens, self.quotes, registry
+        )
+        decision = candidate_policy_decision(metadata, "downweighted", "A")
+        self.assertFalse(decision["included"])
+        self.assertIn(
+            "conflicted_coreference_identity", decision["decision_reasons"]
+        )
 
     def test_person_and_place_mentions_do_not_share_character_identity(self):
         entities = [
