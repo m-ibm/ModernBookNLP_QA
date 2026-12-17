@@ -159,30 +159,31 @@ def _surface_word_tokens(value: Any) -> tuple[str, ...]:
 
 
 def _normalized_name_tokens(value: Any) -> tuple[str, ...]:
+    tokens = list(_surface_word_tokens(value))
+    while tokens and tokens[0] in _NAME_TITLE_WORDS:
+        tokens.pop(0)
     return tuple(
-        token for token in _surface_word_tokens(value)
-        if token not in _NAME_TITLE_WORDS and token not in _ARTICLES_AND_FILLERS
+        token for token in tokens if token not in _ARTICLES_AND_FILLERS
     )
 
 
 def _is_generic_role_surface(value: Any) -> bool:
+    words = _surface_word_tokens(value)
+    if not words:
+        return True
     meaningful = [
-        token for token in _surface_word_tokens(value)
-        if token not in _ARTICLES_AND_FILLERS
+        token for token in words if token not in _ARTICLES_AND_FILLERS
     ]
-    return bool(meaningful) and all(
+    return not meaningful or all(
         token in _GENERIC_ROLE_WORDS for token in meaningful
     )
 
 
 def _clean_name_display(value: Any) -> str:
     words = re.findall(r"[^\W_]+", str(value or ""), flags=re.UNICODE)
-    cleaned = [
-        word for word in words
-        if _surface_word_tokens(word)
-        and _surface_word_tokens(word)[0] not in _NAME_TITLE_WORDS
-    ]
-    return " ".join(cleaned).strip() or str(value or "").strip()
+    while words and _surface_word_tokens(words[0])[0] in _NAME_TITLE_WORDS:
+        words.pop(0)
+    return " ".join(words).strip() or str(value or "").strip()
 
 
 def _is_properish_nominal(entity: Sequence[Any], tokens: Sequence[Any]) -> bool:
@@ -315,21 +316,8 @@ def _build_name_seed_groups(
             for index in roots:
                 union(spanning[0], index)
 
-    # Exact normalized names are the same seed; partial names are merged only
-    # when the longer name is the unique possible target in this book.
-    root_items: dict[int, dict[str, Any]] = {}
-    for seed_index, group in enumerate(seed_groups):
-        root = find(seed_index)
-        current = root_items.setdefault(root, {
-            "tokens": set(),
-            "mentions": [],
-        })
-        current["tokens"].update(group["tokens"])
-        current["mentions"].extend(
-            int(record["mention_index"]) for record in group["records"]
-        )
-
-    # Recompute after exact-name unions before unique component resolution.
+    # Resolve a one-token name component only when there is one longer
+    # identity containing it. Multi-token overlaps and namesakes remain split.
     root_items = {}
     for seed_index, group in enumerate(seed_groups):
         root = find(seed_index)
@@ -346,7 +334,7 @@ def _build_name_seed_groups(
         candidates = [
             target_root for target_root in roots
             if target_root != alias_root
-            and alias_tokens
+            and len(alias_tokens) == 1
             and alias_tokens < root_items[target_root]["tokens"]
         ]
         if len(candidates) == 1:
