@@ -226,8 +226,7 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
         decision = candidate_policy_decision(metadata, "downweighted", "A")
         self.assertFalse(decision["included"])
         self.assertIn(
-            "narrator_identity_without_clean_named_anchor",
-            decision["decision_reasons"],
+            "conflicted_coreference_identity", decision["decision_reasons"]
         )
 
 
