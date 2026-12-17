@@ -23,10 +23,11 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
         self.tokens = make_tokens()
         self.quotes = [(40, 44)]
 
-    def _build(self, entities, corefs, names):
+    def _build(self, entities, corefs, names, narrator_name=None):
         return build_character_identity_registry(
             entities, corefs, self.tokens, self.quotes,
             name_assignments=names,
+            narrator_name=narrator_name,
         )
 
     def test_unique_component_alias_merges_to_one_full_name(self):
@@ -202,6 +203,48 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
         )
         decision = candidate_policy_decision(metadata, "strict_exclusion", "A+B")
         self.assertTrue(decision["included"])
+
+    def test_explicit_narrator_name_links_unseeded_coref_zero(self):
+        entities = [
+            (1, 1, "PROP_PER", "Borlú"),
+            (20, 20, "PRON_PER", "I"),
+        ]
+        self.tokens[1].pos = "PROPN"
+        registry = self._build(
+            entities, [12, 0], [101, -1], narrator_name="Inspector Borlú"
+        )
+        borlu = registry.identity_for_mention(0)
+        narrator = registry.identity_for_mention(1)
+        self.assertIs(borlu, narrator)
+        self.assertTrue(borlu.is_narrator)
+        self.assertTrue(borlu.has_clean_named_anchor)
+        self.assertEqual(registry.narrator_resolution["status"], "resolved")
+        self.assertEqual(
+            registry.narrator_resolution["matched_identity_id"],
+            borlu.identity_id,
+        )
+
+    def test_ambiguous_narrator_name_hint_does_not_force_a_match(self):
+        entities = [
+            (1, 2, "PROP_PER", "John Smith"),
+            (10, 11, "PROP_PER", "John Doe"),
+            (20, 20, "PRON_PER", "I"),
+        ]
+        for index in (1, 2, 10, 11):
+            self.tokens[index].pos = "PROPN"
+        registry = self._build(
+            entities, [11, 12, 0], [101, 102, -1], narrator_name="John"
+        )
+        narrator = registry.identity_for_mention(2)
+        self.assertTrue(narrator.is_narrator)
+        self.assertFalse(narrator.has_clean_named_anchor)
+        self.assertEqual(registry.narrator_resolution["status"], "ambiguous_name")
+        self.assertNotEqual(
+            narrator.identity_id, registry.identity_for_mention(0).identity_id
+        )
+        self.assertNotEqual(
+            narrator.identity_id, registry.identity_for_mention(1).identity_id
+        )
 
     def test_ambiguous_narrator_cluster_is_not_forced_onto_either_name(self):
         entities = [
