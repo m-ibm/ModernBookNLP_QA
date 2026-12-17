@@ -224,6 +224,26 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
             borlu.identity_id,
         )
 
+    def test_conflicting_narrator_hint_does_not_mark_wrong_name_as_narrator(self):
+        entities = [
+            (1, 1, "PROP_PER", "Borlú"),
+            (10, 10, "PROP_PER", "Gadlem"),
+            (20, 20, "PRON_PER", "I"),
+        ]
+        self.tokens[1].pos = "PROPN"
+        self.tokens[10].pos = "PROPN"
+        registry = self._build(
+            entities, [11, 0, 0], [101, 102, -1], narrator_name="Borlú"
+        )
+        borlu = registry.identity_for_mention(0)
+        gadlem = registry.identity_for_mention(1)
+        narrator = registry.identity_for_mention(2)
+        self.assertFalse(borlu.is_narrator)
+        self.assertFalse(gadlem.is_narrator)
+        self.assertTrue(narrator.is_narrator)
+        self.assertTrue(narrator.identity_conflict)
+        self.assertEqual(registry.narrator_resolution["status"], "coreference_conflict")
+
     def test_ambiguous_narrator_name_hint_does_not_force_a_match(self):
         entities = [
             (1, 2, "PROP_PER", "John Smith"),
