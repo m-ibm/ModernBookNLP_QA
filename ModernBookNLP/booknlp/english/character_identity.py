@@ -589,7 +589,13 @@ def build_character_identity_registry(
         })
         if internal_key.startswith("seed:"):
             seed_index = int(internal_key.split(":", 1)[1])
-            if len(coref_ids) == 1 and len(roots_per_coref[coref_ids[0]]) == 1:
+            if (
+                len(coref_ids) == 1
+                and len(roots_per_coref[coref_ids[0]]) == 1
+                and not (
+                    explicit_narrator_conflict and "0" in coref_ids
+                )
+            ):
                 identity_id = f"coref:{coref_ids[0]}"
             else:
                 identity_id = f"name:{seed_index}"
