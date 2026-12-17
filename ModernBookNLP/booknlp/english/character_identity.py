@@ -319,7 +319,14 @@ def _build_name_seed_groups(
         )
         spanning = [
             index for index in roots
-            if seed_groups[index]["tokens"].issuperset(union_tokens)
+            if (
+                len(seed_groups[index]["tokens"]) > 1
+                and seed_groups[index]["tokens"].issuperset(union_tokens)
+                and all(
+                    len(seed_groups[other]["tokens"]) == 1
+                    for other in roots if other != index
+                )
+            )
         ]
         if len(spanning) == 1:
             for index in roots:
