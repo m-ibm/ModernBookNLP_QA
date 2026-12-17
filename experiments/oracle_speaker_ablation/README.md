@@ -209,8 +209,7 @@ The optional turn-state fallback is deliberately narrower: it fills only an unre
 
 - `character_identity_registry.json`: speaker-neutral identity clusters, member mentions, names/descriptive labels, and canonical anchors.
 - `character_identity_decisions.csv`: one final selected identity and speaker pointer per quote and variant.
-- `character_identity_candidates.jsonl`: per-quote/per-context candidates, excluded and downweighted mentions, mention-to-identity mapping, raw and adjusted scores, identity aggregation, reporting-subject evidence, unrepresented global identities and reference-recall annotations.
-- `character_identity_candidate_recall.json`: quote-level, overall and per-chapter candidate recall for each variant. Reference labels are used only for evaluation and never for candidate construction.
+- `character_identity_candidate_recall.json`: compact quote-level, overall and per-chapter candidate recall **and selected-identity top-1 accuracy** for each variant. Reference labels are used only for evaluation and never for candidate construction.
 - `character_identity_turn_state_audit.jsonl`: every unresolved quote evaluated by the conservative turn-state fallback, with either the applied inference evidence or the reason it abstained.
 - `character_identity_variant_summary.csv`, `character_identity_variant_report.md` and `character_identity_per_chapter.csv`: coverage, mean/median/95th-percentile identity-candidate counts, quote-speaker and first-person B-cubed metrics, reference identity detection coverage, conditional and end-to-end candidate recall, named/anonymous identity counts, embedding statistics, reporting overrides, applied turn-state inference counts and chapter-level results.
 - `Book.identity_<variant>.entities`, `.quotes`, and `.book`: downstream output for each of the four variants.
@@ -224,8 +223,11 @@ For aligned quotes with a named/identifiable reference speaker, the report separ
 - **Identity detection coverage:** the proportion for which the neutral identity registry contains an unambiguous identity match based on a unique reference alias found among detected PER PROP/NOM mentions.
 - **Candidate recall (conditional):** among those detected targets, the proportion whose identity appears in the candidate pool of the context actually selected for that quote.
 - **End-to-end candidate recall:** candidate hits divided by all aligned named/identifiable reference quotes; this also counts failures to detect or link the character.
+- **Selected-identity top-1 accuracy:** whether the identity actually selected by the variant maps uniquely to the reference speaker. This is reported over all named/identifiable aligned quotes, conditionally on identity detection, and conditionally on the target being present in the candidate pool.
 
-A reference alias that maps to multiple speakers, or a neutral coreference cluster that contains aliases for multiple reference identities, is not credited as a match. Anonymous/unknown reference speakers are reported separately and excluded from the named-speaker denominator. This makes candidate-pool restriction failures distinguishable from upstream entity/identity detection failures.
+A reference alias that maps to multiple speakers, or a neutral coreference cluster that contains aliases for multiple reference identities, is not credited as a match. Anonymous/unknown reference speakers are reported separately and excluded from the named-speaker denominator. Candidate recall and selected top-1 accuracy are distinct: a character can be present in a large candidate pool while the scorer still selects the wrong one. The mapping is cluster-level; it does not independently certify that a cluster's canonical anchor mention is a correct surface-form alias.
+
+The run deliberately does **not** write a per-candidate JSONL dump. The previous file expanded every candidate for every quote/context window and variant into an impractically large output. Use the compact quote-level decision CSV and candidate-recall JSON instead.
 
 ### Local tests
 
