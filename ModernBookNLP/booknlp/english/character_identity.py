@@ -42,6 +42,7 @@ class CharacterIdentityRegistry:
     identity_by_mention: dict[int, str]
     ignored_non_person_mention_count: int = 0
     conflicted_coref_cluster_count: int = 0
+    narrator_resolution: dict[str, Any] = field(default_factory=dict)
 
     def identity_for_mention(self, mention_index: int) -> CharacterIdentity | None:
         identity_id = self.identity_by_mention.get(int(mention_index))
@@ -52,6 +53,7 @@ class CharacterIdentityRegistry:
             "identity_count": len(self.identities),
             "ignored_non_person_mention_count": self.ignored_non_person_mention_count,
             "conflicted_coref_cluster_count": self.conflicted_coref_cluster_count,
+            "narrator_resolution": dict(self.narrator_resolution),
             "identities": [
                 {
                     "identity_id": item.identity_id,
@@ -399,6 +401,7 @@ def build_character_identity_registry(
     tokens: Sequence[Any],
     quotes: Sequence[tuple[int, int]],
     name_assignments: Sequence[Any] | None = None,
+    narrator_name: str | None = None,
 ) -> CharacterIdentityRegistry:
     """Build conflict-checked character identities from names plus coreference.
 
@@ -470,6 +473,93 @@ def build_character_identity_registry(
     for mention_index in unassigned_persons:
         if mention_index not in seed_by_mention:
             identity_members[f"anonymous:{mention_index}"].add(mention_index)
+
+    narrator_resolution: dict[str, Any] = {
+        "name_hint": narrator_name,
+        "status": "not_requested" if narrator_name is None else "not_resolved",
+        "matched_seed_count": 0,
+        "matched_identity_id": None,
+        "reason": "no_narrator_name_hint" if narrator_name is None else None,
+    }
+    if narrator_name is not None:
+        narrator_tokens = set(_normalized_name_tokens(narrator_name))
+        if not narrator_tokens:
+            raise ValueError(
+                "narrator_name must contain at least one non-generic name token"
+            )
+        matching_seed_indices = [
+            seed_index for seed_index, seed in enumerate(seeds)
+            if (
+                set(seed["tokens"]) == narrator_tokens
+                or (
+                    len(narrator_tokens) == 1
+                    and next(iter(narrator_tokens)) in seed["tokens"]
+                )
+            )
+        ]
+        narrator_resolution["matched_seed_count"] = len(matching_seed_indices)
+        narrator_members = person_by_coref.get("0", [])
+        if not matching_seed_indices:
+            narrator_resolution.update({
+                "status": "name_not_found",
+                "reason": "no_named_seed_matches_the_supplied_narrator_name",
+            })
+        elif len(matching_seed_indices) > 1:
+            narrator_resolution.update({
+                "status": "ambiguous_name",
+                "reason": "narrator_name_matches_multiple_named_identities",
+            })
+        elif not narrator_members:
+            narrator_resolution.update({
+                "status": "no_narrator_coreference_mentions",
+                "reason": "coref_zero_has_no_person_mentions_to_attach",
+            })
+        else:
+            target_seed = matching_seed_indices[0]
+            target_key = f"seed:{target_seed}"
+            narrator_roots = {
+                seed_by_mention[index]
+                for index in narrator_members
+                if index in seed_by_mention
+            }
+            if not narrator_roots:
+                unseeded_narrator_members = identity_members.pop(
+                    "coref:0", set()
+                )
+                identity_members.setdefault(target_key, set()).update(
+                    unseeded_narrator_members
+                )
+                narrator_resolution.update({
+                    "status": "resolved",
+                    "reason": "explicit_name_hint_linked_unseeded_narrator_cluster",
+                })
+            elif narrator_roots == {target_seed}:
+                narrator_resolution.update({
+                    "status": "resolved",
+                    "reason": "narrator_cluster_already_resolves_to_named_identity",
+                })
+            elif target_seed in narrator_roots:
+                unseeded_narrator_members = identity_members.pop(
+                    "conflicted:0", set()
+                )
+                identity_members.setdefault(target_key, set()).update(
+                    unseeded_narrator_members
+                )
+                narrator_resolution.update({
+                    "status": "resolved_with_conflict_override",
+                    "reason": (
+                        "explicit_name_hint_selected_narrator_identity_from_a_"
+                        "coreference_cluster_with_multiple_named_seeds"
+                    ),
+                })
+            else:
+                narrator_resolution.update({
+                    "status": "coreference_conflict",
+                    "reason": (
+                        "coref_zero_resolves_to_a_different_named_identity; "
+                        "explicit narrator hint was not used to override it"
+                    ),
+                })
 
     identities: dict[str, CharacterIdentity] = {}
     identity_by_mention: dict[int, str] = {}
@@ -636,6 +726,13 @@ def build_character_identity_registry(
         for mention_index in members:
             identity_by_mention[mention_index] = identity_id
 
+    if narrator_name is not None and len(matching_seed_indices) == 1:
+        matched_seed_mentions = seeds[matching_seed_indices[0]]["mentions"]
+        if matched_seed_mentions:
+            narrator_resolution["matched_identity_id"] = identity_by_mention.get(
+                int(matched_seed_mentions[0])
+            )
+
     return CharacterIdentityRegistry(
         identities,
         identity_by_mention,
@@ -644,6 +741,7 @@ def build_character_identity_registry(
             1 for coref_id, roots in roots_per_coref.items()
             if len(roots) > 1
         ),
+        narrator_resolution=narrator_resolution,
     )
 
 
@@ -978,6 +1076,7 @@ def run_character_identity_variant(
     ranking_mode: str = "model",
     reporting_verbs: set[str] | None = None,
     name_assignments: Sequence[Any] | None = None,
+    narrator_name: str | None = None,
 ) -> dict[str, Any]:
     """Select one canonical mention per quote by scoring character identities.
 
@@ -1002,6 +1101,7 @@ def run_character_identity_variant(
     registry = build_character_identity_registry(
         entities, identity_assignments, tokens, quotes,
         name_assignments=name_assignments,
+        narrator_name=narrator_name,
     )
     by_quote: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
     for record in score_audit:
