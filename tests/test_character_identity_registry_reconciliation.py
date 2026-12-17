@@ -58,6 +58,23 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
             registry.identity_for_mention(1).identity_id,
         )
 
+    def test_coreference_does_not_merge_suffix_namesakes(self):
+        entities = [
+            (1, 2, "PROP_PER", "John Smith"),
+            (10, 12, "PROP_PER", "John Smith Jr"),
+            (20, 20, "PRON_PER", "he"),
+        ]
+        for index in (1, 2, 10, 11, 12):
+            self.tokens[index].pos = "PROPN"
+        registry = self._build(entities, [11, 11, 11], [101, 101, -1])
+        first = registry.identity_for_mention(0)
+        second = registry.identity_for_mention(1)
+        pronoun = registry.identity_for_mention(2)
+        self.assertNotEqual(first.identity_id, second.identity_id)
+        self.assertTrue(pronoun.identity_conflict)
+        self.assertNotEqual(pronoun.identity_id, first.identity_id)
+        self.assertNotEqual(pronoun.identity_id, second.identity_id)
+
     def test_identical_names_in_distinct_clusters_are_not_auto_merged(self):
         entities = [
             (1, 2, "PROP_PER", "John Smith"),
