@@ -700,19 +700,6 @@ def build_character_identity_registry(
         has_clean_named_anchor = bool(
             clean_prop_indices or clean_properish_nominal_indices
         )
-        if explicit_narrator_target_key is not None:
-            is_narrator = internal_key == explicit_narrator_target_key
-        elif explicit_narrator_conflict:
-            is_narrator = internal_key == "conflicted:0"
-        else:
-            is_narrator = (
-                "0" in coref_ids
-                and not source_coref_conflict
-            ) or internal_key == "conflicted:0"
-        if label is None and is_narrator:
-            label = "Narrator"
-            label_kind = "system"
-
         conflict = internal_key.startswith("conflicted:")
         source_coref_conflict = any(
             len(roots_per_coref[coref_id]) > 1 for coref_id in coref_ids
@@ -726,6 +713,19 @@ def build_character_identity_registry(
             conflict_reasons.append(
                 "source_coreference_cluster_contains_multiple_named_identities"
             )
+
+        if explicit_narrator_target_key is not None:
+            is_narrator = internal_key == explicit_narrator_target_key
+        elif explicit_narrator_conflict:
+            is_narrator = internal_key == "conflicted:0"
+        else:
+            is_narrator = (
+                "0" in coref_ids
+                and not source_coref_conflict
+            ) or internal_key == "conflicted:0"
+        if label is None and is_narrator:
+            label = "Narrator"
+            label_kind = "system"
 
         item = CharacterIdentity(
             identity_id=identity_id,
