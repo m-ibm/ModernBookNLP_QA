@@ -429,7 +429,7 @@ The same-speaker feature uses the coreference assignment of the quote's selected
 - Different coreference ID: different-speaker value.
 - No quote-speaker reference available: unknown value.
 
-The model then ranks candidate antecedents and checks compatibility. Compatibility includes referential-gender conflicts for single-token pronouns and entity-type consistency.
+The model then ranks candidate antecedents and checks compatibility. The referential-gender conflict check is applied to single-token mentions when the candidate identity has a gender estimate. The code also contains an entity-type consistency check, but that check appears defective in the current implementation: `add_property()` stores the category under the dictionary key `ner_cat`, while `is_compatible()` tests whether the category string itself is a key. As written, that condition will normally be false, so the entity-type check does not appear to enforce the intended restriction.
 
 ### 9.6 How a new coreference ID is chosen
 
