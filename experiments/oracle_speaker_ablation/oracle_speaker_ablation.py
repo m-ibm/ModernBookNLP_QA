@@ -909,6 +909,7 @@ def _install_coref_hook(
     character_identity_experiments: bool = False,
     character_local_radius: int = 200,
     reporting_verbs: list[str] | None = None,
+    narrator_name: str | None = None,
 ) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
@@ -1002,6 +1003,7 @@ def _install_coref_hook(
             neutral_registry = build_character_identity_registry(
                 raw_entities, neutral_identity_assignments, tokens, quotes,
                 name_assignments=raw_refs,
+                narrator_name=narrator_name,
             )
             identity_registry_audit = neutral_registry.to_audit_dict()
 
@@ -1082,6 +1084,7 @@ def _install_coref_hook(
                             set(reporting_verbs) if reporting_verbs else None
                         ),
                         name_assignments=raw_refs,
+                        narrator_name=narrator_name,
                     )
                     variant_mentions, turn_state_audit = (
                         apply_conservative_vocative_turn_state(
@@ -1354,6 +1357,15 @@ def main() -> int:
         help="Token radius for Tier A local candidates (default: 200).",
     )
     parser.add_argument(
+        "--narrator-name",
+        default=None,
+        help=(
+            "Optional known narrator character name. It is used only to link "
+            "the COREF 0 narrator cluster to one unique detected name identity; "
+            "it is not read from the evaluation reference CSV."
+        ),
+    )
+    parser.add_argument(
         "--reporting-verbs",
         default="",
         help=(
@@ -1397,6 +1409,8 @@ def main() -> int:
         parser.error("--no-anchor-context-tokens must be non-negative")
     if args.character_local_radius < 0:
         parser.error("--character-local-radius must be non-negative")
+    if args.narrator_name and not args.character_identity_experiments:
+        parser.error("--narrator-name requires --character-identity-experiments")
 
     from booknlp.english.english_booknlp import EnglishBookNLP
     from booknlp.english.litbank_quote import QuoteTagger
@@ -1434,6 +1448,7 @@ def main() -> int:
         character_identity_experiments=args.character_identity_experiments,
         character_local_radius=args.character_local_radius,
         reporting_verbs=reporting_verbs,
+        narrator_name=args.narrator_name,
     )
 
     # BookNLP writes diagnostic pickles into ./examples; isolate those files.
