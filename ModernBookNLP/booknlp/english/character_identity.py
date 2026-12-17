@@ -303,7 +303,8 @@ def _build_name_seed_groups(
             seed_for_mention[int(record["mention_index"])] = seed_index
 
     # If a neural coreference cluster contains several separate name seeds,
-    # merge them only when a clean full-name form covers all their components.
+    # merge only when one full-name seed covers otherwise single-token
+    # components. Distinct multi-token name forms remain separate.
     coref_seed_groups: dict[str, set[int]] = defaultdict(set)
     for mention_index, seed_index in seed_for_mention.items():
         assignment = coref_assignments[mention_index]
@@ -815,6 +816,8 @@ def candidate_policy_decision(
 
     if not metadata["is_person"]:
         reasons.append("not_person")
+    elif metadata.get("identity_conflict", False):
+        reasons.append("conflicted_coreference_identity")
     elif (
         metadata.get("identity_is_narrator", False)
         and not metadata.get("identity_has_clean_named_anchor", False)
