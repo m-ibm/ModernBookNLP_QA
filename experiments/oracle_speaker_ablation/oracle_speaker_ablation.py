@@ -1804,7 +1804,6 @@ def main() -> int:
             "",
             "- character_identity_registry.json: neutral-bootstrap identity clusters, mention membership, labels and canonical anchors.",
             "- character_identity_decisions.csv: one selected identity/speaker decision per quote and variant.",
-            "- character_identity_candidates.jsonl: per-quote, per-context candidate pools, excluded/downweighted mentions, raw and adjusted logits, identity scores, reporting evidence and reference-recall annotations.",
             "- character_identity_candidate_recall.json: per-variant quote-level, overall and per-chapter candidate recall; reference labels are used only for evaluation.",
             "- character_identity_turn_state_audit.jsonl: only conservative vocative-based response inferences.",
             "- character_identity_per_chapter.csv: per-chapter baseline/variant quote-speaker B-cubed and candidate-recall results.",
