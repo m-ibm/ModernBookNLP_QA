@@ -1,9 +1,9 @@
 """Book-level character identities for quote-speaker experiments.
 
-This module deliberately separates mention detection, identity resolution,
-speaker eligibility, and quote-level scoring.  It does not invent aliases:
-mentions share an identity only when the caller supplies a non-null coreference
-assignment.  Unassigned mentions remain separate anonymous identities.
+Initial proper-name clusters seed character identities. Neural coreference
+attaches pronouns and descriptions only when a cluster resolves unambiguously
+to one named seed. Conflicts are kept explicit; speaker eligibility and
+quote-level scoring remain separate from identity reconciliation.
 """
 from __future__ import annotations
 
@@ -329,13 +329,6 @@ def _build_name_seed_groups(
             int(record["mention_index"]) for record in group["records"]
         )
 
-    by_exact_tokens: dict[tuple[str, ...], list[int]] = defaultdict(list)
-    for root, item in root_items.items():
-        by_exact_tokens[tuple(sorted(item["tokens"]))].append(root)
-    for roots in by_exact_tokens.values():
-        for root in roots[1:]:
-            union(roots[0], root)
-
     # Recompute after exact-name unions before unique component resolution.
     root_items = {}
     for seed_index, group in enumerate(seed_groups):
@@ -568,7 +561,15 @@ def build_character_identity_registry(
         label_kind = None
         label_evidence_count = 0
         if prop_names:
-            label, label_evidence_count = prop_names.most_common(1)[0]
+            label, label_evidence_count = max(
+                prop_names.items(),
+                key=lambda item: (
+                    item[1],
+                    len(_normalized_name_tokens(item[0])),
+                    len(item[0]),
+                    item[0].casefold(),
+                ),
+            )
             label_kind = "proper"
         elif properish_nominals:
             label, label_evidence_count = properish_nominals.most_common(1)[0]
@@ -851,7 +852,9 @@ def candidate_policy_decision(
         ):
             reasons.append("generic_role_without_named_identity_or_reporting_link")
         if metadata["is_nominal"] and not (
-            metadata["has_reporting_link"] or metadata["identity_has_clean_named_anchor"]
+            metadata["has_reporting_link"]
+            or metadata["identity_has_clean_named_anchor"]
+            or metadata["identity_is_established"]
         ):
             reasons.append("unresolved_nominal_description")
 
