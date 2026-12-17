@@ -481,6 +481,8 @@ def build_character_identity_registry(
         "matched_identity_id": None,
         "reason": "no_narrator_name_hint" if narrator_name is None else None,
     }
+    explicit_narrator_target_key: str | None = None
+    explicit_narrator_conflict = False
     if narrator_name is not None:
         narrator_tokens = set(_normalized_name_tokens(narrator_name))
         if not narrator_tokens:
@@ -489,13 +491,7 @@ def build_character_identity_registry(
             )
         matching_seed_indices = [
             seed_index for seed_index, seed in enumerate(seeds)
-            if (
-                set(seed["tokens"]) == narrator_tokens
-                or (
-                    len(narrator_tokens) == 1
-                    and next(iter(narrator_tokens)) in seed["tokens"]
-                )
-            )
+            if narrator_tokens.issubset(set(seed["tokens"]))
         ]
         narrator_resolution["matched_seed_count"] = len(matching_seed_indices)
         narrator_members = person_by_coref.get("0", [])
@@ -529,11 +525,13 @@ def build_character_identity_registry(
                 identity_members.setdefault(target_key, set()).update(
                     unseeded_narrator_members
                 )
+                explicit_narrator_target_key = target_key
                 narrator_resolution.update({
                     "status": "resolved",
                     "reason": "explicit_name_hint_linked_unseeded_narrator_cluster",
                 })
             elif narrator_roots == {target_seed}:
+                explicit_narrator_target_key = target_key
                 narrator_resolution.update({
                     "status": "resolved",
                     "reason": "narrator_cluster_already_resolves_to_named_identity",
@@ -545,6 +543,7 @@ def build_character_identity_registry(
                 identity_members.setdefault(target_key, set()).update(
                     unseeded_narrator_members
                 )
+                explicit_narrator_target_key = target_key
                 narrator_resolution.update({
                     "status": "resolved_with_conflict_override",
                     "reason": (
@@ -553,11 +552,25 @@ def build_character_identity_registry(
                     ),
                 })
             else:
+                explicit_narrator_conflict = True
+                if len(narrator_roots) == 1:
+                    conflicting_seed = next(iter(narrator_roots))
+                    unseeded_narrator_members = {
+                        index for index in narrator_members
+                        if index not in seed_by_mention
+                    }
+                    identity_members.setdefault(
+                        f"seed:{conflicting_seed}", set()
+                    ).difference_update(unseeded_narrator_members)
+                    identity_members.setdefault("conflicted:0", set()).update(
+                        unseeded_narrator_members
+                    )
                 narrator_resolution.update({
                     "status": "coreference_conflict",
                     "reason": (
                         "coref_zero_resolves_to_a_different_named_identity; "
-                        "explicit narrator hint was not used to override it"
+                        "unseeded narrator mentions were detached from that "
+                        "identity and kept conflicted"
                     ),
                 })
 
@@ -687,19 +700,32 @@ def build_character_identity_registry(
         has_clean_named_anchor = bool(
             clean_prop_indices or clean_properish_nominal_indices
         )
-        is_narrator = "0" in coref_ids
+        if explicit_narrator_target_key is not None:
+            is_narrator = internal_key == explicit_narrator_target_key
+        elif explicit_narrator_conflict:
+            is_narrator = internal_key == "conflicted:0"
+        else:
+            is_narrator = (
+                "0" in coref_ids
+                and not source_coref_conflict
+            ) or internal_key == "conflicted:0"
         if label is None and is_narrator:
             label = "Narrator"
             label_kind = "system"
 
         conflict = internal_key.startswith("conflicted:")
-        conflict_reasons = (
-            ["multiple_named_identity_seeds_in_coref_cluster"]
-            if conflict else []
-        )
         source_coref_conflict = any(
             len(roots_per_coref[coref_id]) > 1 for coref_id in coref_ids
         )
+        conflict_reasons = []
+        if conflict:
+            conflict_reasons.append(
+                "multiple_named_identity_seeds_in_coref_cluster"
+            )
+        if source_coref_conflict:
+            conflict_reasons.append(
+                "source_coreference_cluster_contains_multiple_named_identities"
+            )
 
         item = CharacterIdentity(
             identity_id=identity_id,
