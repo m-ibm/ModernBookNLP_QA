@@ -234,6 +234,7 @@ class OracleSpeakerTests(unittest.TestCase):
         selected_alternate_context = [{
             "quote_index": 0,
             "context_graph_index": 1,
+            "selected_identity_id": "coref:44",
         }]
         missed = evaluate_character_candidate_recall(
             reference_rows, alignment, entities, registry,
@@ -250,10 +251,15 @@ class OracleSpeakerTests(unittest.TestCase):
             missed["overall"]["candidate_recall_given_identity_detected"], 0.0
         )
         self.assertEqual(missed["overall"]["end_to_end_candidate_recall"], 0.0)
+        self.assertFalse(missed["quotes"][0]["selected_identity_correct"])
+        self.assertEqual(
+            missed["overall"]["selected_identity_top1_accuracy"], 0.0
+        )
 
         selected_matching_context = [{
             "quote_index": 0,
             "context_graph_index": 0,
+            "selected_identity_id": "coref:31",
         }]
         hit = evaluate_character_candidate_recall(
             reference_rows, alignment, entities, registry,
@@ -266,9 +272,12 @@ class OracleSpeakerTests(unittest.TestCase):
             hit["overall"]["candidate_recall_given_identity_detected"], 1.0
         )
         self.assertEqual(hit["overall"]["end_to_end_candidate_recall"], 1.0)
+        self.assertTrue(hit["quotes"][0]["selected_identity_correct"])
+        self.assertEqual(hit["overall"]["selected_identity_top1_accuracy"], 1.0)
         self.assertEqual(
             hit["quotes"][0]["reference_matching_identity_ids"], ["coref:31"]
         )
+        self.assertNotIn("candidate_pool_identity_ids", hit["quotes"][0])
         self.assertEqual(
             hit["quotes"][0]["reference_matching_entity_indices"], [0]
         )
@@ -313,12 +322,18 @@ class OracleSpeakerTests(unittest.TestCase):
                 "candidate_rows": [{"identity_id": "coref:9"}],
             }],
         }]
-        quote_audits = [{"quote_index": 0, "context_graph_index": 0}]
+        quote_audits = [{
+            "quote_index": 0,
+            "context_graph_index": 0,
+            "selected_identity_id": "coref:9",
+        }]
         result = evaluate_character_candidate_recall(
             reference_rows, alignment, entities, registry,
             candidate_audits, quote_audits,
         )
         self.assertFalse(result["quotes"][0]["reference_identity_detected"])
+        self.assertFalse(result["quotes"][0]["selected_identity_correct"])
+        self.assertEqual(result["overall"]["selected_identity_top1_accuracy"], 0.0)
         self.assertEqual(
             result["quotes"][0]["candidate_recall_status"],
             "reference_identity_mapping_ambiguous",
