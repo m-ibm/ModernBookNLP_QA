@@ -45,6 +45,19 @@ class CharacterIdentityRegistryReconciliationTests(unittest.TestCase):
         self.assertEqual(first.label, "Tyador Borlú")
         self.assertEqual(first.canonical_mention_index, 1)
 
+    def test_shorter_full_name_is_not_merged_into_suffix_name(self):
+        entities = [
+            (1, 2, "PROP_PER", "John Smith"),
+            (10, 12, "PROP_PER", "John Smith Jr"),
+        ]
+        for index in (1, 2, 10, 11, 12):
+            self.tokens[index].pos = "PROPN"
+        registry = self._build(entities, [11, 12], [101, 101])
+        self.assertNotEqual(
+            registry.identity_for_mention(0).identity_id,
+            registry.identity_for_mention(1).identity_id,
+        )
+
     def test_identical_names_in_distinct_clusters_are_not_auto_merged(self):
         entities = [
             (1, 2, "PROP_PER", "John Smith"),
