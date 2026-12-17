@@ -98,7 +98,7 @@ book or held-out chapters, not by optimizing this one book alone.
 - oracle_speaker_summary.json: machine-readable metrics and configuration.
 - oracle_speaker_report.md: concise results.
 
-COREF 0 is treated as a valid narrator identity, never as UNKNOWN.
+COREF 0 is treated as a narrator only when it resolves to one clean named identity or a unique explicit `--narrator-name` hint is supplied. Otherwise its unresolved pronouns remain an ineligible narrator/conflicted identity, not a speaker identity guessed from the reference labels.
 
 ## Validation and interpretation
 
@@ -243,10 +243,16 @@ Run all model-independent tests from the repository root (the oracle suite inclu
       python -m unittest discover -s experiments/oracle_speaker_ablation -p 'test_*.py' -v
 
     PYTHONPATH=ModernBookNLP \
-      python -m unittest discover -s tests -p 'test_character_identity.py' -v
+      python -m unittest discover -s tests -p 'test_character_identity*.py' -v
 
     PYTHONPATH=ModernBookNLP \
       python -m unittest discover -s tests -p 'test_dialogue_context_ranking.py' -v
+
+    python -m py_compile \
+      ModernBookNLP/booknlp/english/character_identity.py \
+      experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+      tests/test_character_identity.py \
+      tests/test_character_identity_registry_reconciliation.py
 
     PYTHONPATH=ModernBookNLP \
       python -m unittest discover -s tests -p 'test_speaker_pointer_confidence.py' -v
@@ -257,6 +263,7 @@ To run the four-way experiment after the helper tests pass:
       --source "/path/to/Chapter_Book.txt" \
       --reference-csv "/path/to/book(5).csv" \
       --output-dir "Working_files/character_identity_ablation" \
-      --character-identity-experiments
+      --character-identity-experiments \
+      --narrator-name "Borlú"
 
 The end-to-end run requires the normal local BookNLP dependencies, spaCy model, and local BookNLP/ModernBERT checkpoints. These experiments remain opt-in and do not alter default attribution.
