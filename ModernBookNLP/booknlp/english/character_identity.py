@@ -250,7 +250,16 @@ def _build_name_seed_groups(
         all_tokens = set().union(*(set(form) for form in forms))
         compatible = (
             len(forms) <= 1
-            or any(set(form).issuperset(all_tokens) for form in forms)
+            or any(
+                len(form) > 1
+                and set(form).issuperset(all_tokens)
+                and all(
+                    len(other_form) == 1
+                    for other_form in forms
+                    if other_form != form
+                )
+                for form in forms
+            )
         )
         if compatible:
             seed_groups.append({
