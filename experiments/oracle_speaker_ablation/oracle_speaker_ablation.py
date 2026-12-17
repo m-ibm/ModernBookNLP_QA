@@ -1000,7 +1000,8 @@ def _install_coref_hook(
                 coref_model.pronominalCorefOnly = previous_pronominal_only
 
             neutral_registry = build_character_identity_registry(
-                raw_entities, neutral_identity_assignments, tokens, quotes
+                raw_entities, neutral_identity_assignments, tokens, quotes,
+                name_assignments=raw_refs,
             )
             identity_registry_audit = neutral_registry.to_audit_dict()
 
@@ -1080,6 +1081,7 @@ def _install_coref_hook(
                         reporting_verbs=(
                             set(reporting_verbs) if reporting_verbs else None
                         ),
+                        name_assignments=raw_refs,
                     )
                     variant_mentions, turn_state_audit = (
                         apply_conservative_vocative_turn_state(
