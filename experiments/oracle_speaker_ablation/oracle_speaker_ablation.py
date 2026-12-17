@@ -1185,10 +1185,10 @@ def _install_coref_hook(
                         recall_row = recall_by_quote.get(int(quote_row["quote_index"]))
                         if recall_row is not None:
                             quote_row.update(recall_row)
-                    for candidate_row in variant["candidate_audits"]:
-                        recall_row = recall_by_quote.get(int(candidate_row["quote_index"]))
-                        if recall_row is not None:
-                            candidate_row["reference_candidate_recall"] = recall_row
+                    # Candidate-level audits are used transiently for recall
+                    # evaluation only. Do not retain them: serializing every
+                    # quote/context/identity pair produced a multi-tens-of-GB file.
+                    variant["candidate_audits"].clear()
 
                     variant_key = f"{policy}_{tier.replace('+', '_plus_')}"
                     identity_variant_outputs[variant_key] = {
@@ -1199,7 +1199,6 @@ def _install_coref_hook(
                         "genders": trial_final_genders,
                         "metrics": trial_metrics,
                         "quote_audits": variant["quote_audits"],
-                        "candidate_audits": variant["candidate_audits"],
                         "turn_state_audit": turn_state_audit,
                         "candidate_recall": candidate_recall,
                     }
@@ -1521,7 +1520,6 @@ def main() -> int:
         )
 
         decision_path = output_dir / "character_identity_decisions.csv"
-        candidate_path = output_dir / "character_identity_candidates.jsonl"
         turn_path = output_dir / "character_identity_turn_state_audit.jsonl"
         per_chapter_path = output_dir / "character_identity_per_chapter.csv"
         decision_rows = []
@@ -1529,10 +1527,7 @@ def main() -> int:
         identity_records = captured["character_identity_registry"]["identities"]
         named_identity_count = sum(1 for item in identity_records if item["label"])
         anonymous_identity_count = sum(1 for item in identity_records if not item["label"])
-        with (
-            candidate_path.open("w", encoding="utf-8") as candidate_out,
-            turn_path.open("w", encoding="utf-8") as turn_out,
-        ):
+        with turn_path.open("w", encoding="utf-8") as turn_out:
             for variant_key, variant in captured[
                 "character_identity_variants"
             ].items():
@@ -1686,11 +1681,6 @@ def main() -> int:
                             "end_to_end_candidate_recall", 0.0
                         ),
                     })
-                for row in variant["candidate_audits"]:
-                    candidate_out.write(json.dumps({
-                        "variant": variant_key,
-                        **row,
-                    }, ensure_ascii=False) + "\n")
                 for row in variant["turn_state_audit"]:
                     turn_out.write(json.dumps({
                         "variant": variant_key,
@@ -1850,7 +1840,6 @@ def main() -> int:
                 [
                     "character_identity_registry.json",
                     "character_identity_decisions.csv",
-                    "character_identity_candidates.jsonl",
                     "character_identity_candidate_recall.json",
                     "character_identity_turn_state_audit.jsonl",
                     "character_identity_variant_summary.csv",
