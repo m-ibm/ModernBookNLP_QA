@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import math
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -27,12 +29,19 @@ class CharacterIdentity:
     canonical_is_pronominal: bool = False
     aliases: list[str] = field(default_factory=list)
     label_evidence_count: int = 0
+    has_clean_named_anchor: bool = False
+    identity_conflict: bool = False
+    source_coref_conflict: bool = False
+    conflict_reasons: list[str] = field(default_factory=list)
+    coref_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
 class CharacterIdentityRegistry:
     identities: dict[str, CharacterIdentity]
     identity_by_mention: dict[int, str]
+    ignored_non_person_mention_count: int = 0
+    conflicted_coref_cluster_count: int = 0
 
     def identity_for_mention(self, mention_index: int) -> CharacterIdentity | None:
         identity_id = self.identity_by_mention.get(int(mention_index))
@@ -41,6 +50,8 @@ class CharacterIdentityRegistry:
     def to_audit_dict(self) -> dict[str, Any]:
         return {
             "identity_count": len(self.identities),
+            "ignored_non_person_mention_count": self.ignored_non_person_mention_count,
+            "conflicted_coref_cluster_count": self.conflicted_coref_cluster_count,
             "identities": [
                 {
                     "identity_id": item.identity_id,
@@ -55,6 +66,11 @@ class CharacterIdentityRegistry:
                     "canonical_is_pronominal": item.canonical_is_pronominal,
                     "aliases": list(item.aliases),
                     "label_evidence_count": item.label_evidence_count,
+                    "has_clean_named_anchor": item.has_clean_named_anchor,
+                    "identity_conflict": item.identity_conflict,
+                    "source_coref_conflict": item.source_coref_conflict,
+                    "conflict_reasons": list(item.conflict_reasons),
+                    "coref_ids": list(item.coref_ids),
                 }
                 for item in self.identities.values()
             ],
@@ -119,156 +135,510 @@ def _is_pronominal_mention(entity: Sequence[Any], tokens: Sequence[Any]) -> bool
     )
 
 
+_NAME_TITLE_WORDS = {
+    "mr", "mrs", "ms", "miss", "mister", "mistah", "mastah", "master",
+    "dr", "doctor", "professor", "prof", "inspector", "detective",
+    "sergeant", "serjeant", "officer", "chief", "commissar", "captain",
+    "lieutenant", "major", "colonel", "constable", "marshal", "minister",
+    "president", "judge", "sir", "dame", "lord", "lady", "father",
+    "mother", "uncle", "aunt",
+}
+_GENERIC_ROLE_WORDS = _NAME_TITLE_WORDS | {
+    "boss", "guard", "agent", "policeman", "policewoman", "soldier",
+    "driver", "person", "man", "woman", "boy", "girl", "writer",
+    "writers", "suspect", "stranger", "caller", "speaker", "narrator",
+    "servant", "worker", "official", "detective", "cop", "doctor",
+}
+_ARTICLES_AND_FILLERS = {"a", "an", "the", "one", "of", "in", "at", "to"}
+
+
+def _surface_word_tokens(value: Any) -> tuple[str, ...]:
+    normalized = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    return tuple(re.findall(r"[^\W_]+", normalized, flags=re.UNICODE))
+
+
+def _normalized_name_tokens(value: Any) -> tuple[str, ...]:
+    return tuple(
+        token for token in _surface_word_tokens(value)
+        if token not in _NAME_TITLE_WORDS and token not in _ARTICLES_AND_FILLERS
+    )
+
+
+def _is_generic_role_surface(value: Any) -> bool:
+    meaningful = [
+        token for token in _surface_word_tokens(value)
+        if token not in _ARTICLES_AND_FILLERS
+    ]
+    return bool(meaningful) and all(
+        token in _GENERIC_ROLE_WORDS for token in meaningful
+    )
+
+
+def _clean_name_display(value: Any) -> str:
+    words = re.findall(r"[^\W_]+", str(value or ""), flags=re.UNICODE)
+    cleaned = [
+        word for word in words
+        if _surface_word_tokens(word)
+        and _surface_word_tokens(word)[0] not in _NAME_TITLE_WORDS
+    ]
+    return " ".join(cleaned).strip() or str(value or "").strip()
+
+
+def _is_properish_nominal(entity: Sequence[Any], tokens: Sequence[Any]) -> bool:
+    start, end, _category, text = entity
+    if _is_generic_role_surface(text):
+        return False
+    if int(start) < 0 or int(end) >= len(tokens) or int(end) < int(start):
+        return False
+    return any(
+        str(_token_attr(tokens[index], "pos", "POS_tag", default="")).upper()
+        == "PROPN"
+        for index in range(int(start), int(end) + 1)
+    )
+
+
+def _build_name_seed_groups(
+    entities: Sequence[Sequence[Any]],
+    coref_assignments: Sequence[Any],
+    name_assignments: Sequence[Any] | None,
+    tokens: Sequence[Any],
+    quotes: Sequence[tuple[int, int]],
+) -> tuple[list[dict[str, Any]], dict[int, int]]:
+    """Create conservative named-identity seeds before attaching coreference.
+
+    NameCoref assignments are used as an independent seed signal. A seed group
+    containing incompatible full names is split. Individual name components
+    are attached to a longer name only when that longer identity is unique.
+    """
+    grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for mention_index, entity in enumerate(entities):
+        start, end, category, text = entity
+        prop, ner_type = _parts(category)
+        if prop != "PROP" or ner_type != "PER":
+            continue
+        if _is_quoted(int(start), int(end), tokens, quotes):
+            continue
+        if _is_pronominal_mention(entity, tokens):
+            continue
+        name_tokens = _normalized_name_tokens(text)
+        if not name_tokens or _is_generic_role_surface(text):
+            continue
+
+        coref_value = coref_assignments[mention_index]
+        if (
+            name_assignments is not None
+            and name_assignments[mention_index] is not None
+            and name_assignments[mention_index] != -1
+        ):
+            key = ("name_ref", str(name_assignments[mention_index]))
+        elif coref_value is not None and coref_value != -1:
+            key = ("coref_name", str(coref_value), name_tokens)
+        else:
+            key = ("unassigned_name", mention_index)
+
+        grouped[key].append({
+            "mention_index": mention_index,
+            "tokens": tuple(name_tokens),
+            "surface": str(text),
+        })
+
+    seed_groups: list[dict[str, Any]] = []
+    for key, records in grouped.items():
+        forms = {record["tokens"] for record in records}
+        all_tokens = set().union(*(set(form) for form in forms))
+        compatible = (
+            len(forms) <= 1
+            or any(set(form).issuperset(all_tokens) for form in forms)
+        )
+        if compatible:
+            seed_groups.append({
+                "source_key": key,
+                "records": records,
+                "tokens": all_tokens,
+            })
+            continue
+
+        # A NameCoref group may itself have over-merged unrelated names.
+        # Keep each incompatible normalized form as a separate seed.
+        by_form: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
+        for record in records:
+            by_form[record["tokens"]].append(record)
+        for form, form_records in by_form.items():
+            seed_groups.append({
+                "source_key": (*key, "split", form),
+                "records": form_records,
+                "tokens": set(form),
+            })
+
+    if not seed_groups:
+        return [], {}
+
+    parents = list(range(len(seed_groups)))
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parents[right_root] = left_root
+
+    seed_for_mention: dict[int, int] = {}
+    for seed_index, group in enumerate(seed_groups):
+        for record in group["records"]:
+            seed_for_mention[int(record["mention_index"])] = seed_index
+
+    # If a neural coreference cluster contains several separate name seeds,
+    # merge them only when a clean full-name form covers all their components.
+    coref_seed_groups: dict[str, set[int]] = defaultdict(set)
+    for mention_index, seed_index in seed_for_mention.items():
+        assignment = coref_assignments[mention_index]
+        if assignment is not None and assignment != -1:
+            coref_seed_groups[str(assignment)].add(seed_index)
+
+    for seed_indices in coref_seed_groups.values():
+        roots = {find(index) for index in seed_indices}
+        if len(roots) <= 1:
+            continue
+        union_tokens = set().union(
+            *(seed_groups[index]["tokens"] for index in roots)
+        )
+        spanning = [
+            index for index in roots
+            if seed_groups[index]["tokens"].issuperset(union_tokens)
+        ]
+        if len(spanning) == 1:
+            for index in roots:
+                union(spanning[0], index)
+
+    # Exact normalized names are the same seed; partial names are merged only
+    # when the longer name is the unique possible target in this book.
+    root_items: dict[int, dict[str, Any]] = {}
+    for seed_index, group in enumerate(seed_groups):
+        root = find(seed_index)
+        current = root_items.setdefault(root, {
+            "tokens": set(),
+            "mentions": [],
+        })
+        current["tokens"].update(group["tokens"])
+        current["mentions"].extend(
+            int(record["mention_index"]) for record in group["records"]
+        )
+
+    by_exact_tokens: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    for root, item in root_items.items():
+        by_exact_tokens[tuple(sorted(item["tokens"]))].append(root)
+    for roots in by_exact_tokens.values():
+        for root in roots[1:]:
+            union(roots[0], root)
+
+    # Recompute after exact-name unions before unique component resolution.
+    root_items = {}
+    for seed_index, group in enumerate(seed_groups):
+        root = find(seed_index)
+        current = root_items.setdefault(root, {"tokens": set(), "mentions": []})
+        current["tokens"].update(group["tokens"])
+        current["mentions"].extend(
+            int(record["mention_index"]) for record in group["records"]
+        )
+
+    alias_merges: list[tuple[int, int]] = []
+    roots = list(root_items)
+    for alias_root in roots:
+        alias_tokens = root_items[alias_root]["tokens"]
+        candidates = [
+            target_root for target_root in roots
+            if target_root != alias_root
+            and alias_tokens
+            and alias_tokens < root_items[target_root]["tokens"]
+        ]
+        if len(candidates) == 1:
+            alias_merges.append((alias_root, candidates[0]))
+    for alias_root, target_root in alias_merges:
+        union(alias_root, target_root)
+
+    final_groups: dict[int, dict[str, Any]] = {}
+    for seed_index, group in enumerate(seed_groups):
+        root = find(seed_index)
+        current = final_groups.setdefault(root, {
+            "tokens": set(),
+            "mentions": [],
+            "source_keys": [],
+        })
+        current["tokens"].update(group["tokens"])
+        current["mentions"].extend(
+            int(record["mention_index"]) for record in group["records"]
+        )
+        current["source_keys"].append(str(group["source_key"]))
+
+    ordered_roots = sorted(
+        final_groups,
+        key=lambda root: min(final_groups[root]["mentions"]),
+    )
+    remap = {root: new_index for new_index, root in enumerate(ordered_roots)}
+    mention_to_seed = {
+        mention_index: remap[find(seed_index)]
+        for mention_index, seed_index in seed_for_mention.items()
+    }
+    seeds = []
+    for root in ordered_roots:
+        item = final_groups[root]
+        seeds.append({
+            "mentions": sorted(set(item["mentions"])),
+            "tokens": set(item["tokens"]),
+            "source_keys": sorted(set(item["source_keys"])),
+        })
+    return seeds, mention_to_seed
+
+
 def build_character_identity_registry(
     entities: Sequence[Sequence[Any]],
     coref_assignments: Sequence[Any],
     tokens: Sequence[Any],
     quotes: Sequence[tuple[int, int]],
+    name_assignments: Sequence[Any] | None = None,
 ) -> CharacterIdentityRegistry:
-    """Build character IDs from an existing, independently produced coref pass.
+    """Build conflict-checked character identities from names plus coreference.
 
-    Non-negative coreference IDs are the only evidence used to merge mentions.
-    Missing/-1 assignments become one anonymous identity per mention, never a
-    single shared UNKNOWN cluster.  COREF 0 is kept separate and tagged as the
-    narrator; it is not interpreted as an absent/unknown speaker.
+    Clean unquoted proper-name mentions seed identities. NameCoref assignments
+    and normalized name components can reconcile aliases, but a component is
+    merged into a longer name only when that target is unique. Neural coreference
+    attaches pronouns and nominal mentions only when the cluster resolves to one
+    named identity. Clusters containing multiple incompatible named identities
+    are split; their unanchored mentions stay in a separate conflicted identity.
+
+    Non-PER mentions never share a character identity with PER mentions.
+    COREF 0 remains explicitly marked as narrator, but is eligible as a
+    character speaker when it resolves to a clean named anchor (e.g. Borlú).
     """
     if len(entities) != len(coref_assignments):
         raise ValueError(
             "entities and coref_assignments must have the same length "
             f"({len(entities)} != {len(coref_assignments)})"
         )
+    if name_assignments is not None and len(entities) != len(name_assignments):
+        raise ValueError(
+            "entities and name_assignments must have the same length "
+            f"({len(entities)} != {len(name_assignments)})"
+        )
 
-    groups: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for index, assignment in enumerate(coref_assignments):
+    person_by_coref: dict[str, list[int]] = defaultdict(list)
+    unassigned_persons: list[int] = []
+    ignored_non_person = 0
+    for mention_index, entity in enumerate(entities):
+        _prop, ner_type = _parts(entity[2])
+        if ner_type != "PER":
+            ignored_non_person += 1
+            continue
+        assignment = coref_assignments[mention_index]
         if assignment is None or assignment == -1:
-            key = ("mention", str(index))
+            unassigned_persons.append(mention_index)
         else:
-            key = ("coref", str(assignment))
-        groups[key].append(index)
+            person_by_coref[str(assignment)].append(mention_index)
+
+    seeds, seed_by_mention = _build_name_seed_groups(
+        entities, coref_assignments, name_assignments, tokens, quotes
+    )
+
+    identity_members: dict[str, set[int]] = defaultdict(set)
+    for seed_index, seed in enumerate(seeds):
+        identity_members[f"seed:{seed_index}"].update(seed["mentions"])
+
+    roots_per_coref: dict[str, set[int]] = defaultdict(set)
+    for coref_id, members in person_by_coref.items():
+        roots = {
+            seed_by_mention[index]
+            for index in members if index in seed_by_mention
+        }
+        roots_per_coref[coref_id].update(roots)
+        if len(roots) == 1:
+            seed_index = next(iter(roots))
+            identity_members[f"seed:{seed_index}"].update(members)
+        elif len(roots) > 1:
+            # Do not let a contaminated cluster's pronouns/noun descriptions
+            # attach arbitrarily to one of its named characters.
+            unseeded = [
+                index for index in members if index not in seed_by_mention
+            ]
+            if unseeded:
+                identity_members[f"conflicted:{coref_id}"].update(unseeded)
+        else:
+            identity_members[f"coref:{coref_id}"].update(members)
+
+    for mention_index in unassigned_persons:
+        if mention_index not in seed_by_mention:
+            identity_members[f"anonymous:{mention_index}"].add(mention_index)
 
     identities: dict[str, CharacterIdentity] = {}
     identity_by_mention: dict[int, str] = {}
 
-    for (kind, value), members in groups.items():
-        identity_id = f"coref:{value}" if kind == "coref" else f"anonymous:{value}"
-        props: Counter[str] = Counter()
-        noms: Counter[str] = Counter()
-        properish_noms: Counter[str] = Counter()
+    for internal_key, member_set in identity_members.items():
+        members = sorted(member_set)
+        if not members:
+            continue
+        coref_ids = sorted({
+            str(coref_assignments[index])
+            for index in members
+            if coref_assignments[index] is not None
+            and coref_assignments[index] != -1
+        })
+        if internal_key.startswith("seed:"):
+            seed_index = int(internal_key.split(":", 1)[1])
+            if len(coref_ids) == 1 and len(roots_per_coref[coref_ids[0]]) == 1:
+                identity_id = f"coref:{coref_ids[0]}"
+            else:
+                identity_id = f"name:{seed_index}"
+        elif internal_key.startswith("conflicted:"):
+            identity_id = f"conflicted:coref:{internal_key.split(':', 1)[1]}"
+        else:
+            identity_id = internal_key
+
+        prop_names: Counter[str] = Counter()
+        nominal_names: Counter[str] = Counter()
+        properish_nominals: Counter[str] = Counter()
         aliases: Counter[str] = Counter()
         canonical_candidates: list[tuple[int, int, int]] = []
+        clean_prop_indices: set[int] = set()
+        clean_properish_nominal_indices: set[int] = set()
 
         for mention_index in members:
             start, end, category, text = entities[mention_index]
             prop, ner_type = _parts(category)
-            surface = str(text).strip()
-            if not surface:
-                continue
-            aliases[surface] += 1
             if ner_type != "PER":
                 continue
+            surface = str(text).strip()
+            if surface:
+                aliases[surface] += 1
+
             quoted = _is_quoted(int(start), int(end), tokens, quotes)
-            pronominal = _is_pronominal_mention(entities[mention_index], tokens)
-            if prop == "PROP" and not pronominal:
-                props[surface] += 1
-            elif prop == "NOM" and not pronominal:
-                noms[surface] += 1
-                if any(
-                    str(_token_attr(tokens[token_index], "pos", "POS_tag", default="")).upper()
-                    == "PROPN"
-                    for token_index in range(int(start), int(end) + 1)
+            pronominal = _is_pronominal_mention(
+                entities[mention_index], tokens
+            )
+            if quoted or pronominal:
+                continue
+
+            if prop == "PROP":
+                name_tokens = _normalized_name_tokens(surface)
+                if name_tokens and not _is_generic_role_surface(surface):
+                    display_name = _clean_name_display(surface)
+                    prop_names[display_name] += 1
+                    clean_prop_indices.add(mention_index)
+                    canonical_candidates.append((
+                        0, -(int(end) - int(start) + 1), mention_index
+                    ))
+            elif prop == "NOM" and not _is_generic_role_surface(surface):
+                nominal_names[surface] += 1
+                if _is_properish_nominal(entities[mention_index], tokens):
+                    properish_nominals[surface] += 1
+                    clean_properish_nominal_indices.add(mention_index)
+
+        repeated_nominal_labels = {
+            surface for surface, count in nominal_names.items() if count >= 2
+        }
+        for surface in properish_nominals:
+            for mention_index in members:
+                start, end, category, text = entities[mention_index]
+                if (
+                    _parts(category)[0] == "NOM"
+                    and str(text).strip() == surface
+                    and not _is_quoted(int(start), int(end), tokens, quotes)
+                    and not _is_pronominal_mention(entities[mention_index], tokens)
                 ):
-                    properish_noms[surface] += 1
-            if ner_type == "PER" and not quoted and not pronominal and prop in {"PROP", "NOM"}:
-                # Prefer proper names, then descriptions; within class prefer
-                # longer spans, then the first occurrence.
-                priority = 0 if prop == "PROP" else 1
-                span_length = int(end) - int(start) + 1
-                canonical_candidates.append((priority, -span_length, mention_index))
+                    canonical_candidates.append((
+                        1, -(int(end) - int(start) + 1), mention_index
+                    ))
+        for surface in repeated_nominal_labels:
+            for mention_index in members:
+                start, end, category, text = entities[mention_index]
+                if (
+                    _parts(category)[0] == "NOM"
+                    and str(text).strip() == surface
+                    and not _is_quoted(int(start), int(end), tokens, quotes)
+                    and not _is_pronominal_mention(entities[mention_index], tokens)
+                ):
+                    canonical_candidates.append((
+                        2, -(int(end) - int(start) + 1), mention_index
+                    ))
 
         label = None
         label_kind = None
-        if props:
-            label = props.most_common(1)[0][0]
+        label_evidence_count = 0
+        if prop_names:
+            label, label_evidence_count = prop_names.most_common(1)[0]
             label_kind = "proper"
-        elif noms and (
-            properish_noms or noms.most_common(1)[0][1] >= 2
-        ):
-            # A description can name a character when it is repeated within
-            # its resolved cluster, or when its span contains a proper noun
-            # (e.g. "The Beast"). A lone generic common-noun description
-            # ("the woman", "the boss") remains anonymous even if the cluster
-            # also contains several pronouns.
-            if properish_noms:
-                label, label_evidence_count = properish_noms.most_common(1)[0]
-            else:
-                label, label_evidence_count = noms.most_common(1)[0]
+        elif properish_nominals:
+            label, label_evidence_count = properish_nominals.most_common(1)[0]
             label_kind = "descriptive"
-        else:
-            label_evidence_count = 0
+        elif repeated_nominal_labels:
+            repeated_counts = Counter({
+                surface: nominal_names[surface]
+                for surface in repeated_nominal_labels
+            })
+            label, label_evidence_count = repeated_counts.most_common(1)[0]
+            label_kind = "descriptive"
 
         canonical = None
-        canonical_is_quoted = False
-        canonical_is_pronominal = False
         if canonical_candidates:
-            canonical_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+            canonical_candidates.sort(
+                key=lambda row: (row[0], row[1], row[2])
+            )
             canonical = canonical_candidates[0][2]
-        else:
-            # Keep a pointer for auditing, but make its quoted status explicit.
-            non_pron = [
-                idx for idx in members
-                if _parts(entities[idx][2])[1] == "PER"
-                and not _is_pronominal_mention(entities[idx], tokens)
-            ]
-            if non_pron:
-                canonical = non_pron[0]
-            else:
-                any_person = [
-                    idx for idx in members
-                    if _parts(entities[idx][2])[1] == "PER"
-                ]
-                if any_person:
-                    canonical = any_person[0]
-            if canonical is not None:
-                canonical_is_quoted = _is_quoted(
-                    int(entities[canonical][0]), int(entities[canonical][1]),
-                    tokens, quotes
-                )
-                canonical_is_pronominal = _is_pronominal_mention(
-                    entities[canonical], tokens
-                )
 
-        coref_id: Any = value if kind == "coref" else None
+        has_clean_named_anchor = bool(
+            clean_prop_indices or clean_properish_nominal_indices
+        )
+        is_narrator = "0" in coref_ids
+        if label is None and is_narrator:
+            label = "Narrator"
+            label_kind = "system"
+
+        conflict = internal_key.startswith("conflicted:")
+        conflict_reasons = (
+            ["multiple_named_identity_seeds_in_coref_cluster"]
+            if conflict else []
+        )
+        source_coref_conflict = any(
+            len(roots_per_coref[coref_id]) > 1 for coref_id in coref_ids
+        )
+
         item = CharacterIdentity(
             identity_id=identity_id,
-            coref_id=coref_id,
-            member_mention_indices=list(members),
-            label=label or ("Narrator" if kind == "coref" and value == "0" else None),
-            label_kind=label_kind or (
-                "system" if kind == "coref" and value == "0" else None
-            ),
+            coref_id=coref_ids[0] if len(coref_ids) == 1 else None,
+            member_mention_indices=members,
+            label=label,
+            label_kind=label_kind,
             canonical_mention_index=canonical,
-            canonical_is_quoted=canonical_is_quoted,
-            is_narrator=(kind == "coref" and value == "0"),
-            is_established=(
-                sum(
-                    1 for idx in members
-                    if _parts(entities[idx][2])[1] == "PER"
-                    and _parts(entities[idx][2])[0] != "PRON"
-                    and not _is_pronominal_mention(entities[idx], tokens)
-                ) >= 2
-                or bool(label)
+            canonical_is_quoted=False,
+            is_narrator=is_narrator,
+            is_established=bool(
+                has_clean_named_anchor or repeated_nominal_labels
             ),
-            canonical_is_pronominal=canonical_is_pronominal,
+            canonical_is_pronominal=False,
             aliases=[surface for surface, _count in aliases.most_common()],
-            label_evidence_count=(
-                props.most_common(1)[0][1] if props else label_evidence_count
-            ),
+            label_evidence_count=int(label_evidence_count),
+            has_clean_named_anchor=has_clean_named_anchor,
+            identity_conflict=conflict,
+            source_coref_conflict=source_coref_conflict,
+            conflict_reasons=conflict_reasons,
+            coref_ids=coref_ids,
         )
         identities[identity_id] = item
         for mention_index in members:
             identity_by_mention[mention_index] = identity_id
 
-    return CharacterIdentityRegistry(identities, identity_by_mention)
+    return CharacterIdentityRegistry(
+        identities,
+        identity_by_mention,
+        ignored_non_person_mention_count=ignored_non_person,
+        conflicted_coref_cluster_count=sum(
+            1 for coref_id, roots in roots_per_coref.items()
+            if len(roots) > 1
+        ),
+    )
 
 
 def build_global_character_anchor_scores(
@@ -308,7 +678,7 @@ def build_global_character_anchor_scores(
     established = [
         identity for identity in registry.identities.values()
         if identity.is_established
-        and not identity.is_narrator
+        and identity.has_clean_named_anchor
         and identity.canonical_mention_index is not None
     ]
 
@@ -399,6 +769,14 @@ def candidate_metadata(
         "identity_is_anonymous": bool(identity and not identity.label),
         "identity_is_established": bool(identity and identity.is_established),
         "identity_is_narrator": bool(identity and identity.is_narrator),
+        "identity_has_clean_named_anchor": bool(
+            identity and identity.has_clean_named_anchor
+        ),
+        "identity_conflict": bool(identity and identity.identity_conflict),
+        "source_coref_conflict": bool(
+            identity and identity.source_coref_conflict
+        ),
+        "is_generic_role_label": _is_generic_role_surface(text),
         "canonical_mention_index": (
             identity.canonical_mention_index if identity else None
         ),
@@ -432,8 +810,11 @@ def candidate_policy_decision(
 
     if not metadata["is_person"]:
         reasons.append("not_person")
-    elif metadata.get("identity_is_narrator", False):
-        reasons.append("narrator_identity_not_speaker_candidate")
+    elif (
+        metadata.get("identity_is_narrator", False)
+        and not metadata.get("identity_has_clean_named_anchor", False)
+    ):
+        reasons.append("narrator_identity_without_clean_named_anchor")
     elif tier == "A":
         if not metadata["is_local"]:
             reasons.append("outside_local_radius")
@@ -459,21 +840,39 @@ def candidate_policy_decision(
             if metadata["is_quoted"] and not quoted_penalty_applied:
                 penalty -= 4.0
                 reasons.append("quoted_lower_priority")
+
+        # Role-only surfaces are not character names. They may still serve as
+        # a local anonymous speaker when directly linked to this quote, or as
+        # an alias inside an identity that has an independently clean name.
+        if (
+            metadata.get("is_generic_role_label", False)
+            and not metadata.get("identity_has_clean_named_anchor", False)
+            and not metadata["has_reporting_link"]
+        ):
+            reasons.append("generic_role_without_named_identity_or_reporting_link")
         if metadata["is_nominal"] and not (
-            metadata["has_reporting_link"] or metadata["identity_has_name"]
+            metadata["has_reporting_link"] or metadata["identity_has_clean_named_anchor"]
         ):
             reasons.append("unresolved_nominal_description")
+
         excluded_reasons = {
             "outside_local_radius", "unlinked_future_mention",
             "inside_target_quote", "quoted_mention_excluded",
-            "pronominal_mention_excluded", "unresolved_nominal_description",
+            "pronominal_mention_excluded",
+            "unresolved_nominal_description",
+            "generic_role_without_named_identity_or_reporting_link",
+            "narrator_identity_without_clean_named_anchor",
         }
         included = not any(reason in excluded_reasons for reason in reasons)
     else:
         if not metadata.get("identity_is_established", False):
             reasons.append("identity_not_established")
-        elif metadata.get("identity_is_narrator", False):
-            reasons.append("narrator_identity_not_speaker_candidate")
+        elif not metadata.get("identity_has_clean_named_anchor", False):
+            reasons.append("identity_has_no_clean_named_anchor")
+        elif metadata.get("is_generic_role_label", False):
+            # A role mention can be an alias of a named identity, but it must
+            # not be the canonical global anchor.
+            reasons.append("generic_role_cannot_be_global_anchor")
         elif metadata.get("mention_index") != metadata.get("canonical_mention_index"):
             reasons.append("not_canonical_identity_anchor")
         else:
@@ -490,7 +889,9 @@ def candidate_policy_decision(
                     penalty -= 4.0
                     reasons.append("quoted_anchor_lower_priority")
             included = not any(
-                reason in {"quoted_anchor_excluded", "pronominal_anchor_excluded"}
+                reason in {
+                    "quoted_anchor_excluded", "pronominal_anchor_excluded"
+                }
                 for reason in reasons
             )
             if included:
@@ -502,7 +903,7 @@ def candidate_policy_decision(
         "decision_reasons": reasons,
         "policy": policy,
         "tier": tier,
-    }
+}
 
 
 def aggregate_mention_scores_by_identity(
@@ -566,6 +967,7 @@ def run_character_identity_variant(
     global_anchor_scores: Mapping[int, Mapping[int, Mapping[str, Mapping[str, Any]]]] | None = None,
     ranking_mode: str = "model",
     reporting_verbs: set[str] | None = None,
+    name_assignments: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Select one canonical mention per quote by scoring character identities.
 
@@ -588,7 +990,8 @@ def run_character_identity_variant(
     quote_position_index = build_quote_position_index(quotes)
 
     registry = build_character_identity_registry(
-        entities, identity_assignments, tokens, quotes
+        entities, identity_assignments, tokens, quotes,
+        name_assignments=name_assignments,
     )
     by_quote: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
     for record in score_audit:
@@ -711,17 +1114,6 @@ def run_character_identity_variant(
                 )
 
                 for identity in registry.identities.values():
-                    if identity.is_narrator:
-                        tier_b_identity_decisions.append({
-                            "identity_id": identity.identity_id,
-                            "identity_label": identity.label,
-                            "canonical_mention_index": identity.canonical_mention_index,
-                            "eligible": False,
-                            "decision_reasons": [
-                                "narrator_identity_not_speaker_candidate"
-                            ],
-                        })
-                        continue
                     anchor_index = identity.canonical_mention_index
                     if anchor_index is None:
                         tier_b_identity_decisions.append({
