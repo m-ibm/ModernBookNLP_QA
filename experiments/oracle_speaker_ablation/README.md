@@ -180,10 +180,12 @@ Run all four variants in one ModernBERT inference run:
       --source "/path/to/Chapter_Book.txt" \
       --reference-csv "/path/to/book(5).csv" \
       --output-dir Working_files/character_identity_ablation \
-      --character-identity-experiments
+      --character-identity-experiments \
+      --narrator-name "Borlú"
 
 Optional controls:
 
+- `--narrator-name "Borlú"` is an optional explicit book-metadata hint. It links the COREF 0 narrator cluster only when exactly one detected name identity matches; it never reads the evaluation CSV and abstains on missing, ambiguous or contradictory evidence.
 - `--character-local-radius 200` sets the Tier A locality radius in source tokens.
 - `--reporting-verbs say,ask,reply,answer,tell` supplies an alternative reporting-predicate lemma inventory. By default the package's current inventory is used.
 - `--speaker-ranking-mode dialogue_context` can be combined with the variants, but then all four variants use those adjusted ModernBERT logits. Keep `model` as the default for a clean comparison against the original scorer.
@@ -218,7 +220,7 @@ The registry is seeded from the initial NameCoref assignments passed into the ne
 
 Pronouns and nominal descriptions attach to a named identity only when their neural coreference cluster contains exactly one reconciled named identity. Generic role-only labels such as “sir”, “the boss”, and “Inspector” do not independently establish a character identity. A repeated distinctive nominal description or a proper-noun nominal such as “The Beast” may still form a descriptive identity. Tier B requires a clean, unquoted, non-pronominal canonical named anchor; quoted mentions, pronouns, and generic role mentions cannot become global anchors.
 
-COREF 0 is marked as the narrator, but is no longer categorically excluded from speaker candidacy. When its coreference cluster resolves unambiguously to a named identity with a clean anchor (for example, Borlú), that same identity can be used for narrator and dialogue references. If the narrator cluster is ambiguous or lacks a clean named anchor, it remains ineligible rather than being forced onto a character.
+COREF 0 is marked as the narrator, but is no longer categorically excluded from speaker candidacy. When its coreference cluster resolves unambiguously to a named identity with a clean anchor, that same identity can be used for narrator and dialogue references. When the narrator cluster has no named mention, the optional `--narrator-name` hint can link it to one uniquely detected named identity. The hint is explicit book metadata and is never read from the evaluation reference CSV. Missing, ambiguous or contradictory matches are audited and do not force a link.
 
 ### Candidate-recall interpretation
 
