@@ -75,7 +75,12 @@ def entity_kind(entity: Mapping[str, Any]) -> tuple[str, str]:
     return str(entity.get("prop", "")).upper(), str(entity.get("cat", "")).upper()
 
 
+def is_person_category(entity: Mapping[str, Any]) -> bool:
+    return entity_kind(entity)[1] == "PER"
+
+
 def is_valid_person(entity: Mapping[str, Any]) -> bool:
+    """Stable non-pronominal PER mention, suitable for local candidate retrieval."""
     prop, cat = entity_kind(entity)
     return cat == "PER" and prop != "PRON"
 
@@ -124,14 +129,20 @@ def build_character_identities(
     ids: list[str] = []
     labels: dict[str, str] = {}
     for i, entity in enumerate(entities):
-        if not is_valid_person(entity):
+        if not is_person_category(entity):
             ids.append("")
             continue
+        prop, _cat = entity_kind(entity)
         coref = clean_coref(entity.get("coref"))
         if coref is not None and coref in safe_corefs:
             identity = f"COREF:{coref}"
             label = display_by_coref.get(coref, safe_corefs[coref])
-        elif coref is None and entity_kind(entity)[0] == "PROP":
+        elif prop == "PRON":
+            # Pronouns only resolve to characters through a name-seeded,
+            # unambiguous COREF cluster. Unresolved pronouns are never candidates.
+            ids.append("")
+            continue
+        elif coref is None and prop == "PROP":
             # Exact full-name repeats without a COREF ID are grouped only when
             # their surface identity is non-generic; the label remains explicit.
             name = canonical_name(entity.get("text"))
@@ -146,7 +157,12 @@ def build_character_identities(
 
     diagnostics = {
         "entity_count": len(entities),
-        "person_mention_count": sum(is_valid_person(e) for e in entities),
+        "person_mention_count": sum(is_person_category(e) for e in entities),
+        "stable_nonpronominal_person_mention_count": sum(is_valid_person(e) for e in entities),
+        "resolved_pronoun_mention_count": sum(
+            entity_kind(e)[0] == "PRON" and bool(ids[i])
+            for i, e in enumerate(entities)
+        ),
         "named_coref_identity_count": len(safe_corefs),
         "conflicted_coref_cluster_count": len(conflicted_corefs),
         "conflicted_coref_ids": sorted(conflicted_corefs),
@@ -260,27 +276,35 @@ def extract_quote_evidence(
     verb_arguments: dict[int, list[tuple[int, str, str]]] = defaultdict(list)
 
     for ei, entity in enumerate(entities):
-        if not is_valid_person(entity):
-            continue
         identity = identity_by_entity[ei] if ei < len(identity_by_entity) else ""
+        if not is_person_category(entity) or not identity:
+            continue
         head = _head_for_entity(entity, tokens_by_id)
         if not head:
             continue
         head_id, parent_id, dep = head
         token = tokens_by_id.get(head_id, {})
-        verb = tokens_by_id.get(parent_id, {})
+        predicate_id = parent_id
+        parent = tokens_by_id.get(parent_id, {})
+        parent_pos = str(parent.get("pos", "")).upper()
+        if dep in OBJECT_DEPS and parent_pos in {"ADP", "SCONJ"}:
+            # In parses such as "Corwi looked at him", the object mention is
+            # attached to the preposition; promote through it to the governing
+            # interaction/communication predicate.
+            predicate_id = int(parent.get("dephead", parent_id))
+        verb = tokens_by_id.get(predicate_id, {})
         lemma = str(verb.get("lemma", "")).casefold()
         if lemma and dep in SUBJECT_DEPS:
-            verb_arguments[parent_id].append((ei, "speaker_subject", dep))
+            verb_arguments[predicate_id].append((ei, "speaker_subject", dep))
         elif lemma and dep in OBJECT_DEPS:
-            verb_arguments[parent_id].append((ei, "recipient_object", dep))
+            verb_arguments[predicate_id].append((ei, "recipient_object", dep))
 
         if dep in SUBJECT_DEPS and lemma in SPEECH_VERBS:
-            qi = _nearest_quote_for_verb(parent_id, quotes, tokens_by_id, reporting_window)
+            qi = _nearest_quote_for_verb(predicate_id, quotes, tokens_by_id, reporting_window)
             if qi is not None:
                 _add_evidence(reporting, qi, "reporting_subject", identity, {
                     "entity_index": ei, "mention": entity.get("text", ""),
-                    "verb": lemma, "verb_token": parent_id, "dependency": dep,
+                    "verb": lemma, "verb_token": predicate_id, "dependency": dep,
                     "distance_tokens": _distance_to_quote(
                         int(entity["start"]), int(entity["end"]), quotes[qi]
                     ),
@@ -291,18 +315,19 @@ def extract_quote_evidence(
     for qi, quote in enumerate(quotes):
         qs, qe = int(quote["start"]), int(quote["end"])
         for ei, entity in enumerate(entities):
-            if not is_valid_person(entity) or not _quote_contains(
+            identity = identity_by_entity[ei] if ei < len(identity_by_entity) else ""
+            if not is_person_category(entity) or not identity or not _quote_contains(
                 int(entity["start"]), int(entity["end"]), quote
             ):
                 continue
-            identity = identity_by_entity[ei] if ei < len(identity_by_entity) else ""
             head = _head_for_entity(entity, tokens_by_id)
             dep = head[2] if head else ""
             ent_head_id = head[0] if head else int(entity["start"])
             before = tokens_by_id.get(ent_head_id - 1, {}).get("text", "")
             after = tokens_by_id.get(int(entity["end"]) + 1, {}).get("text", "")
             comma_vocative = str(before) in {",", "—", "–"} or str(after) in {",", "—", "–"}
-            if dep in {"vocative", "voc"} or comma_vocative:
+            is_pronoun = entity_kind(entity)[0] == "PRON"
+            if dep in {"vocative", "voc"} or (comma_vocative and not is_pronoun):
                 _add_evidence(addressees, qi, "vocative_addressee", identity, {
                     "entity_index": ei, "mention": entity.get("text", ""),
                     "dependency": dep, "comma_vocative_pattern": bool(comma_vocative),
@@ -349,9 +374,9 @@ def extract_quote_evidence(
                 continue
             for ei, role, dep in related:
                 entity = entities[ei]
-                if not is_valid_person(entity):
-                    continue
                 identity = identity_by_entity[ei] if ei < len(identity_by_entity) else ""
+                if not is_person_category(entity) or not identity:
+                    continue
                 _add_evidence(interactions, qi, "narrative_interaction", identity, {
                     "entity_index": ei, "mention": entity.get("text", ""),
                     "verb": lemma, "verb_token": verb_id, "dependency": dep,

@@ -63,7 +63,7 @@ Candidate sources remain independently recorded: reporting subject, local narrat
 
 ### Active participants
 
-Speaker subjects of linked speech-reporting verbs, vocative addressees, communication recipients and narrative interaction participants are represented separately. Participant state is reset at structure-only run boundaries (chapter change, large token gap or large paragraph gap). The run segmentation does not consult reference labels.
+Speaker subjects (including pronouns only when their COREF ID resolves to a safe name-seeded identity) of linked speech-reporting verbs, vocative addressees, communication recipients and narrative interaction participants are represented separately. Prepositional arguments such as "looked at him" are linked through the preposition to the governing predicate. Participant state is reset at structure-only run boundaries (chapter change, large token gap or large paragraph gap). The run segmentation does not consult reference labels.
 
 The reference-derived "oracle run participant set" is an upper bound: it is the set of named reference speakers appearing anywhere in the structure-only run. It cannot certify actual addressees because \`book.csv\` contains no independent addressee labels.
 

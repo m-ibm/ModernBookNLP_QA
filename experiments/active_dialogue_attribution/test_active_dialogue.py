@@ -46,6 +46,39 @@ class ActiveDialogueAttributionTests(unittest.TestCase):
         self.assertEqual(diagnostics["conflicted_coref_cluster_count"], 1)
         self.assertEqual(diagnostics["named_coref_identity_count"], 1)
 
+    def test_pronoun_participant_evidence_requires_a_name_seed(self):
+        entities = [
+            {"start": 0, "end": 0, "prop": "PROP", "cat": "PER",
+             "text": "Corwi", "coref": "1", "is_quoted": False},
+            {"start": 3, "end": 3, "prop": "PRON", "cat": "PER",
+             "text": "him", "coref": "2", "is_quoted": False},
+            {"start": 8, "end": 8, "prop": "PROP", "cat": "PER",
+             "text": "Borlú", "coref": "2", "is_quoted": False},
+            {"start": 9, "end": 9, "prop": "PRON", "cat": "PER",
+             "text": "her", "coref": "99", "is_quoted": False},
+        ]
+        identity_ids, _labels, diagnostics = build_character_identities(entities)
+        self.assertEqual(identity_ids[1], identity_ids[2])
+        self.assertEqual(identity_ids[3], "")
+        self.assertEqual(diagnostics["resolved_pronoun_mention_count"], 1)
+
+        tokens = [
+            make_token(0, "Corwi", pos="PROPN", dep="nsubj", head=1),
+            make_token(1, "looked", lemma="look", pos="VERB", dep="ROOT", head=1),
+            make_token(2, "at", pos="ADP", dep="prep", head=1),
+            make_token(3, "him", pos="PRON", dep="pobj", head=2),
+            make_token(4, ".", dep="punct"),
+            make_token(5, "“", sentence=1),
+            make_token(6, "Yes", sentence=1),
+            make_token(7, "”", sentence=1),
+            make_token(8, "Borlú", pos="PROPN", dep="ROOT", head=8, sentence=2),
+            make_token(9, "her", pos="PRON", dep="obj", head=8, sentence=2),
+        ]
+        evidence = extract_quote_evidence(
+            tokens, entities[:3], [{"start": 5, "end": 7}], identity_ids[:3],
+        )
+        self.assertIn(identity_ids[1], evidence["interactions"][0])
+
     def test_reporting_subject_after_quote_links_to_preceding_quote(self):
         tokens = [
             make_token(0, "“", sentence=0), make_token(1, "Hello", sentence=0),
