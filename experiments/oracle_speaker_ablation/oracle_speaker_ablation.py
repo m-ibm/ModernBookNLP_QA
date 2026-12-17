@@ -441,7 +441,7 @@ def evaluate_character_candidate_recall(
     candidate_audits: list[dict[str, Any]],
     quote_audits: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Measure whether each aligned reference speaker is present in the chosen candidate pool.
+    """Measure candidate recall and whether the selected identity is correct.
 
     Reference aliases are used only to label the evaluation target. Candidate
     generation, identity clustering, ranking and selection remain reference-blind.
@@ -464,9 +464,7 @@ def evaluate_character_candidate_recall(
         if len(matches) == 1:
             reference_identity = next(iter(matches))
             entity_reference_identity[entity_index] = reference_identity
-            reference_entity_indices_by_identity[reference_identity].append(
-                entity_index
-            )
+            reference_entity_indices_by_identity[reference_identity].append(entity_index)
         elif len(matches) > 1:
             ambiguous_alias_mention_count += 1
             ambiguous_alias_reference_ids.update(matches)
@@ -477,9 +475,7 @@ def evaluate_character_candidate_recall(
         inferred = registry.identity_for_mention(mention_index)
         if inferred is not None:
             reference_ids_by_inferred_identity[inferred.identity_id].add(reference_identity)
-            reference_inferred_identity_ids[reference_identity].add(
-                inferred.identity_id
-            )
+            reference_inferred_identity_ids[reference_identity].add(inferred.identity_id)
 
     uniquely_represented_reference_ids = {
         next(iter(reference_ids))
@@ -518,6 +514,14 @@ def evaluate_character_candidate_recall(
         identity_rows = reference_rows_by_identity.get(reference_identity, [])
         is_anonymous = _identity_is_anonymous(reference_identity, identity_rows)
         chapter = str(aligned_row.get("chapter") or "")
+        quote_audit = quote_audit_by_quote.get(quote_index, {})
+        selected_identity_id = quote_audit.get("selected_identity_id")
+        selected_reference_ids = (
+            reference_ids_by_inferred_identity.get(str(selected_identity_id), set())
+            if selected_identity_id is not None else set()
+        )
+        selected_correct = selected_reference_ids == {reference_identity}
+
         if is_anonymous:
             details = {
                 "quote_index": quote_index,
@@ -525,8 +529,11 @@ def evaluate_character_candidate_recall(
                 "candidate_recall_evaluable": False,
                 "reference_identity_detected": False,
                 "candidate_pool_contains_reference_identity": False,
+                "selected_identity_correct": False,
                 "candidate_recall_status": "anonymous_or_unknown_reference",
-                "candidate_pool_identity_ids": [],
+                "candidate_pool_identity_count": 0,
+                "selected_identity_id": selected_identity_id,
+                "selected_identity_reference_ids": sorted(selected_reference_ids),
                 "reference_matching_entity_indices": [],
                 "reference_registry_identity_ids": [],
                 "reference_matching_identity_ids": [],
@@ -546,7 +553,6 @@ def evaluate_character_candidate_recall(
             overall["reference_identity_detected_quotes"] += 1
             chapter_counts[chapter]["reference_identity_detected_quotes"] += 1
 
-        quote_audit = quote_audit_by_quote.get(quote_index, {})
         selected_context = quote_audit.get("context_graph_index")
         candidate_audit = candidate_audit_by_quote.get(quote_index, {})
         selected_context_audit = None
@@ -555,11 +561,11 @@ def evaluate_character_candidate_recall(
                 selected_context_audit = context
                 break
 
-        candidate_identity_ids = sorted({
+        candidate_identity_ids = {
             str(row.get("identity_id"))
             for row in (selected_context_audit or {}).get("candidate_rows", [])
             if row.get("identity_id") is not None
-        })
+        }
         matching_candidate_identity_ids = sorted(
             identity_id
             for identity_id in candidate_identity_ids
@@ -578,6 +584,12 @@ def evaluate_character_candidate_recall(
         else:
             status = "reference_identity_not_detected"
 
+        if selected_correct:
+            overall["selected_identity_correct_count"] += 1
+            chapter_counts[chapter]["selected_identity_correct_count"] += 1
+        if hit and not selected_correct:
+            overall["candidate_pool_hit_but_selected_wrong"] += 1
+            chapter_counts[chapter]["candidate_pool_hit_but_selected_wrong"] += 1
         if selected_context_audit is None:
             overall["quotes_without_selected_context_audit"] += 1
             chapter_counts[chapter]["quotes_without_selected_context_audit"] += 1
@@ -590,10 +602,12 @@ def evaluate_character_candidate_recall(
             "reference_identity_detected": bool(detected),
             "reference_identity_mapping_ambiguous": bool(ambiguous and not detected),
             "candidate_pool_contains_reference_identity": hit,
+            "selected_identity_correct": bool(selected_correct),
             "candidate_recall_status": status,
             "selected_context_graph_index": selected_context,
             "candidate_pool_identity_count": len(candidate_identity_ids),
-            "candidate_pool_identity_ids": candidate_identity_ids,
+            "selected_identity_id": selected_identity_id,
+            "selected_identity_reference_ids": sorted(selected_reference_ids),
             "reference_matching_entity_indices": sorted(
                 reference_entity_indices_by_identity.get(reference_identity, [])
             ),
@@ -608,10 +622,15 @@ def evaluate_character_candidate_recall(
         named = int(counts["named_aligned_quotes"])
         detected_count = int(counts["reference_identity_detected_quotes"])
         hit_count = int(counts["candidate_recall_hits"])
+        correct_count = int(counts["selected_identity_correct_count"])
         return {
             "named_aligned_quotes": named,
             "reference_identity_detected_quotes": detected_count,
             "candidate_recall_hits": hit_count,
+            "selected_identity_correct_count": correct_count,
+            "candidate_pool_hit_but_selected_wrong": int(
+                counts["candidate_pool_hit_but_selected_wrong"]
+            ),
             "reference_identity_detection_coverage": (
                 detected_count / named if named else 0.0
             ),
@@ -619,6 +638,15 @@ def evaluate_character_candidate_recall(
                 hit_count / detected_count if detected_count else 0.0
             ),
             "end_to_end_candidate_recall": hit_count / named if named else 0.0,
+            "selected_identity_top1_accuracy": (
+                correct_count / named if named else 0.0
+            ),
+            "selected_identity_accuracy_given_identity_detected": (
+                correct_count / detected_count if detected_count else 0.0
+            ),
+            "selected_identity_accuracy_given_candidate_hit": (
+                correct_count / hit_count if hit_count else 0.0
+            ),
         }
 
     per_chapter = {
@@ -627,12 +655,15 @@ def evaluate_character_candidate_recall(
     }
     return {
         "methodology": (
-            "Reference labels are used only to evaluate candidate recall. A detected "
-            "PER PROP/NOM mention maps to a reference identity only when its exact or "
-            "article-stripped alias is unique. An inferred neutral-coreference cluster "
-            "maps to a reference identity only when all uniquely matching member "
-            "mentions agree. Recall tests the candidate identities in the context "
-            "actually selected for that quote, not the union of alternate windows."
+            "Reference labels are used only for evaluation. Detected PER PROP/NOM "
+            "mentions map to a reference identity only through a unique exact or "
+            "article-stripped alias. A neutral-coreference cluster maps to a reference "
+            "identity only when all uniquely matching member mentions agree. Candidate "
+            "recall checks the selected context's candidate pool. Selected top-1 "
+            "accuracy separately checks whether the identity actually chosen maps "
+            "uniquely to the reference speaker. The current identity mapping is "
+            "cluster-level; it does not independently certify that a cluster's "
+            "canonical anchor surface is itself a correct alias."
         ),
         "overall": {
             **rates(overall),
@@ -651,6 +682,7 @@ def evaluate_character_candidate_recall(
         "per_chapter": per_chapter,
         "quotes": [quote_results[index] for index in sorted(quote_results)],
     }
+
 
 def write_entities(path: Path, entities: list[tuple[Any, ...]], assignments: list[Any]) -> None:
     with path.open("w", encoding="utf-8", newline="") as fh:
