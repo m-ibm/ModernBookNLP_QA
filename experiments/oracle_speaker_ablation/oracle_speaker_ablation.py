@@ -451,7 +451,7 @@ def evaluate_character_candidate_recall(
     _aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
 
     entity_reference_identity: dict[int, str] = {}
-    reference_entity_indices_by_identity: dict[str, list[int]] = collections.defaultdict(list)
+    reference_entity_counts_by_identity: collections.Counter = collections.Counter()
     ambiguous_alias_reference_ids: set[str] = set()
     ambiguous_alias_mention_count = 0
     for entity_index, entity in enumerate(entities):
@@ -464,7 +464,7 @@ def evaluate_character_candidate_recall(
         if len(matches) == 1:
             reference_identity = next(iter(matches))
             entity_reference_identity[entity_index] = reference_identity
-            reference_entity_indices_by_identity[reference_identity].append(entity_index)
+            reference_entity_counts_by_identity[reference_identity] += 1
         elif len(matches) > 1:
             ambiguous_alias_mention_count += 1
             ambiguous_alias_reference_ids.update(matches)
@@ -534,8 +534,8 @@ def evaluate_character_candidate_recall(
                 "candidate_pool_identity_count": 0,
                 "selected_identity_id": selected_identity_id,
                 "selected_identity_reference_ids": sorted(selected_reference_ids),
-                "reference_matching_entity_indices": [],
-                "reference_registry_identity_ids": [],
+                "reference_matching_entity_count": 0,
+                "reference_registry_identity_count": 0,
                 "reference_matching_identity_ids": [],
             }
             quote_results[quote_index] = details
@@ -608,10 +608,10 @@ def evaluate_character_candidate_recall(
             "candidate_pool_identity_count": len(candidate_identity_ids),
             "selected_identity_id": selected_identity_id,
             "selected_identity_reference_ids": sorted(selected_reference_ids),
-            "reference_matching_entity_indices": sorted(
-                reference_entity_indices_by_identity.get(reference_identity, [])
+            "reference_matching_entity_count": int(
+                reference_entity_counts_by_identity[reference_identity]
             ),
-            "reference_registry_identity_ids": sorted(
+            "reference_registry_identity_count": len(
                 reference_inferred_identity_ids.get(reference_identity, set())
             ),
             "reference_matching_identity_ids": matching_candidate_identity_ids,
