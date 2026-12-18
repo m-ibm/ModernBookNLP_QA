@@ -177,6 +177,9 @@ class EnglishBookNLP:
                         capture_candidate_scores=model_params.get(
                             "modern_qa_capture_candidate_scores", False
                         ),
+                        candidate_audit_quote_indices=model_params.get(
+                            "modern_qa_candidate_audit_quote_indices"
+                        ),
                         reporting_verbs=model_params.get(
                             "modern_qa_reporting_verbs"
                         ),
