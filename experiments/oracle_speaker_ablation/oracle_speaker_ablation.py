@@ -1271,7 +1271,8 @@ def apply_orphan_cluster_reconciliation(
         id_map[source_id] = reconciled_id
         labels[str(reconciled_id)] = (
             row.get("suggested_reference_identity")
-            or row.get("assigned_identity", "")
+            if row.get("status") == "linked"
+            else row.get("assigned_identity", "")
         )
 
         row["reconciled_coref_id"] = reconciled_id
