@@ -646,9 +646,22 @@ class GraphQuotationAttribution:
                                 # Preserve the complete candidate list only for
                                 # requested quote cases (or all quotes for the
                                 # existing identity ablation).
+                                context_span = None
+                                context_node_id = None
+                                if hasattr(g, "context_spans") and g.context_spans[bs]:
+                                    context_span = list(g.context_spans[bs][0])
+                                if hasattr(g, "context_ids") and g.context_ids[bs]:
+                                    context_node_id = str(g.context_ids[bs][0])
                                 self.last_candidate_score_audit.append({
                                     "quote_index": int(qg),
                                     "context_graph_index": int(this_context_index),
+                                    "context_node_id": context_node_id,
+                                    "context_start_token": (
+                                        int(context_span[0]) if context_span else None
+                                    ),
+                                    "context_end_token": (
+                                        int(context_span[1]) if context_span else None
+                                    ),
                                     "candidate_entity_indices": [
                                         int(entity_index) if entity_index is not None else None
                                         for entity_index in m_gidx
