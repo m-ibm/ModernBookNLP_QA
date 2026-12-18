@@ -1,4 +1,9 @@
+import csv
+import tempfile
 import unittest
+from pathlib import Path
+
+from run_experiment_helpers import load_book_dir
 
 from active_dialogue import (
     alternation_predictions,
@@ -234,6 +239,70 @@ class ActiveDialogueAttributionTests(unittest.TestCase):
         candidates, diagnostics = consolidate_qa_audit(rows)
         self.assertEqual(diagnostics[2]["context_graph_index"], 3)
         self.assertEqual([x["entity_index"] for x in candidates[2]], [8, 4])
+
+
+class BookDirectoryLoadingTests(unittest.TestCase):
+    def test_nonzero_contiguous_token_ids_are_normalized_with_all_spans(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            book_dir = Path(temp_dir)
+            token_rows = [
+                {
+                    "token_ID_within_document": "10", "word": "“",
+                    "lemma": "“", "POS_tag": "PUNCT",
+                    "dependency_relation": "ROOT", "syntactic_head_ID": "10",
+                    "sentence_ID": "0", "paragraph_ID": "0",
+                    "byte_onset": "0", "byte_offset": "1",
+                },
+                {
+                    "token_ID_within_document": "11", "word": "Hello",
+                    "lemma": "hello", "POS_tag": "INTJ",
+                    "dependency_relation": "ROOT", "syntactic_head_ID": "11",
+                    "sentence_ID": "0", "paragraph_ID": "0",
+                    "byte_onset": "1", "byte_offset": "6",
+                },
+                {
+                    "token_ID_within_document": "12", "word": "”",
+                    "lemma": "”", "POS_tag": "PUNCT",
+                    "dependency_relation": "ROOT", "syntactic_head_ID": "12",
+                    "sentence_ID": "0", "paragraph_ID": "0",
+                    "byte_onset": "6", "byte_offset": "7",
+                },
+            ]
+            entity_rows = [{
+                "start_token": "11", "end_token": "11",
+                "prop": "PROP", "cat": "PER", "text": "Corwi", "COREF": "7",
+            }]
+            quote_rows = [{
+                "quote_start": "10", "quote_end": "12",
+                "quote": "“Hello”", "mention_start": "11",
+                "mention_end": "11", "mention_phrase": "Corwi", "char_id": "7",
+            }]
+
+            for filename, rows in (
+                ("Book.tokens", token_rows),
+                ("Book.entities", entity_rows),
+                ("Book.quotes", quote_rows),
+            ):
+                with (book_dir / filename).open("w", encoding="utf-8", newline="") as fh:
+                    writer = csv.DictWriter(
+                        fh, fieldnames=list(rows[0]), delimiter="\\t",
+                        lineterminator="\\n",
+                    )
+                    writer.writeheader()
+                    writer.writerows(rows)
+
+            tokens, token_objects, entities, entity_tuples, quotes = load_book_dir(book_dir)
+            self.assertEqual([t["token_id"] for t in tokens], [0, 1, 2])
+            self.assertEqual([t.dephead for t in token_objects], [0, 1, 2])
+            self.assertEqual((entities[0]["start"], entities[0]["end"]), (1, 1))
+            self.assertEqual(entity_tuples[0][:2], (1, 1))
+            self.assertEqual(
+                (quotes[0]["start"], quotes[0]["end"]), (0, 2)
+            )
+            self.assertEqual(
+                (quotes[0]["mention_start"], quotes[0]["mention_end"]), (1, 1)
+            )
+            self.assertTrue(all(t["inQuote"] for t in tokens))
 
 
 if __name__ == "__main__":
