@@ -1285,6 +1285,28 @@ def apply_orphan_cluster_reconciliation(
         if mapped is not None:
             reconciled[index] = mapped
 
+    # Occurrence-level adjudications split a specific mention out of a
+    # contaminated global cluster (e.g. two occurrences of "sir" with
+    # different addressees). This is intentionally limited to reviewed indices.
+    applied_mention_overrides = []
+    for override in reconciliation.get("manual_mention_overrides", []):
+        mention_index = int(override["mention_index"])
+        if not 0 <= mention_index < len(reconciled):
+            continue
+        target_id = override["target_named_coref_id"]
+        try:
+            target_id = int(target_id)
+        except (TypeError, ValueError):
+            target_id = str(target_id)
+        old_id = reconciled[mention_index]
+        reconciled[mention_index] = target_id
+        applied_mention_overrides.append({
+            **override,
+            "previous_reconciled_coref_id": old_id,
+            "reconciled_coref_id": target_id,
+        })
+
+    reconciliation["applied_mention_overrides"] = applied_mention_overrides
     reconciliation["applied_coref_id_map"] = id_map
     reconciliation["reconciled_identity_labels"] = labels
     reconciliation["reconciliation_applied"] = True
@@ -1308,6 +1330,7 @@ def build_orphan_cluster_reconciliation(
     alignment: list[dict[str, Any]],
     reference_rows: list[dict[str, Any]],
     manual_links: dict[str, str] | None = None,
+    manual_mention_identity_map: dict[str, str] | None = None,
     min_quote_observations: int = 2,
     min_quote_purity: float = 0.80,
 ) -> dict[str, Any]:
@@ -1513,7 +1536,50 @@ def build_orphan_cluster_reconciliation(
             "manual_link_requested": manual_target or "",
         })
 
+    manual_mention_overrides = []
+    manual_mention_override_errors = []
+    for raw_index, identity in (manual_mention_identity_map or {}).items():
+        try:
+            mention_index = int(raw_index)
+        except (TypeError, ValueError):
+            manual_mention_override_errors.append({
+                "mention_index": str(raw_index),
+                "identity": str(identity),
+                "reason": "invalid_mention_index",
+            })
+            continue
+        if not 0 <= mention_index < len(entities):
+            manual_mention_override_errors.append({
+                "mention_index": mention_index,
+                "identity": str(identity),
+                "reason": "mention_index_out_of_range",
+            })
+            continue
+        source_cluster = baseline_assignments[mention_index]
+        target_clusters = identity_to_named_clusters.get(str(identity), set())
+        if len(target_clusters) == 1:
+            manual_mention_overrides.append({
+                "mention_index": mention_index,
+                "source_coref_id": str(source_cluster),
+                "target_named_coref_id": next(iter(target_clusters)),
+                "reference_identity": str(identity),
+                "method": "manual_occurrence_level_identity_adjudication",
+            })
+        else:
+            manual_mention_override_errors.append({
+                "mention_index": mention_index,
+                "source_coref_id": str(source_cluster),
+                "identity": str(identity),
+                "target_named_coref_candidates": sorted(target_clusters),
+                "reason": (
+                    "no_unique_PROP_PER_cluster_for_manual_identity"
+                    if not target_clusters else "multiple_PROP_PER_clusters_for_manual_identity"
+                ),
+            })
+
     return {
+        "manual_mention_overrides": manual_mention_overrides,
+        "manual_mention_override_errors": manual_mention_override_errors,
         "methodology": (
             "This is a sidecar identity reconciliation audit. First, every "
             "baseline PER cluster containing no PROP_PER is checked for a unique "
@@ -2671,6 +2737,7 @@ def main() -> int:
         captured["selective_alignment"],
         load_reference(reference_csv),
         manual_links=manual_orphan_links,
+        manual_mention_identity_map=manual_mention_identity_map,
     )
     reconciled_assignments, orphan_reconciliation = (
         apply_orphan_cluster_reconciliation(
