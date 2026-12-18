@@ -289,7 +289,7 @@ python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
   --source "/path/to/Chapter_Book.txt" \
   --reference-csv "/path/to/book.csv" \
   --output-dir Working_files/selective_oracle_case_audit \
-  --manual-orphan-cluster-links "574:229" \
+  --manual-orphan-cluster-links "0:228,574:229" \
   --manual-case-adjudications experiments/oracle_speaker_ablation/case_manual_adjudications.example.json
 ```
 
