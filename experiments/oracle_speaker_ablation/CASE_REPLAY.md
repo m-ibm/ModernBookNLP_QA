@@ -101,7 +101,10 @@ For every selected quote and every context graph containing it, the run stores:
 - quote and candidate mention contextual embeddings from ModernBERT;
 - the trained ModernQA projection-head state;
 - baseline and selective-oracle selections, COREF assignments, reference
-  alignment and source tokens/entities.
+  alignment and source tokens/entities;
+- manually reviewed mention-level identity mappings and orphan-cluster links,
+  so known fragmented or contaminated clusters can be evaluated using the
+  adjudicated referent rather than their raw global COREF label.
 
 Output files:
 
