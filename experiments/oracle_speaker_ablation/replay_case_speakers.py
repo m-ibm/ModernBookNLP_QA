@@ -462,7 +462,7 @@ def replay_case(
                 winner["candidate_count"] if winner is not None else 0
             ),
             "selected_identity_reference_ids": selected_ids,
-            "reference_speaker_top1_correct": bool(selected_correct),
+            "reference_speaker_top1_correct": selected_correct,
             "reference_speaker_candidate_rank_in_winner": winning_target_rank,
         }
         if include_candidate_details:
@@ -511,13 +511,20 @@ def replay_case(
             ),
         },
         "minimum_tested_future_window_with_target_candidate": (
-            candidate_enter_windows[0] if candidate_enter_windows else None
+            min(
+                (window for window in candidate_enter_windows if isinstance(window, int)),
+                default=("unbounded" if "unbounded" in candidate_enter_windows else None),
+            )
         ),
         "minimum_tested_future_window_where_top1_is_correct": (
-            min(successful_windows) if successful_windows else None
+            min(
+                (window for window in successful_windows if isinstance(window, int)),
+                default=("unbounded" if "unbounded" in successful_windows else None),
+            )
         ),
         "future_window_results": results_by_window,
         "critical_breakpoint_results": critical_breakpoint_results,
+        "critical_breakpoint_result_count": len(critical_breakpoint_results),
     }
 
 
