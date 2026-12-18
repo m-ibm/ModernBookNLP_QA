@@ -189,6 +189,8 @@ def replay_case(
         }
 
     context_cache: list[dict[str, Any]] = []
+    max_logit_reconstruction_error = 0.0
+    reconstructed_logit_count = 0
     for row in score_rows:
         context_index = int(row["context_graph_index"])
         quote_vector = quote_embeddings.get((context_index, quote_index))
@@ -264,6 +266,17 @@ def replay_case(
         pair_batch = torch.stack(pair_features).float()
         with torch.no_grad():
             model_logits = projection(pair_batch).squeeze(-1).cpu().tolist()
+        stored_logits = list(row.get("model_candidate_logits", []))
+        aligned_errors = [
+            abs(float(model_logit) - float(stored_logits[local_index]))
+            for local_index, model_logit in enumerate(model_logits)
+            if local_index < len(stored_logits)
+        ]
+        if aligned_errors:
+            max_logit_reconstruction_error = max(
+                max_logit_reconstruction_error, max(aligned_errors)
+            )
+            reconstructed_logit_count += len(aligned_errors)
         for detail, model_logit in zip(candidate_details, model_logits):
             detail["model_logit"] = float(model_logit)
             detail["adjusted_logit"] = (
@@ -441,6 +454,12 @@ def replay_case(
             else None
         ),
         "candidate_context_count": len(context_cache),
+        "projection_logit_reconstruction": {
+            "compared_candidate_count": reconstructed_logit_count,
+            "max_absolute_error_vs_original_model_logits": (
+                max_logit_reconstruction_error
+            ),
+        },
         "minimum_tested_future_window_with_target_candidate": (
             candidate_enter_windows[0] if candidate_enter_windows else None
         ),
@@ -562,7 +581,9 @@ def main() -> int:
         "logit_bias_scale": args.logit_bias_scale,
         "replay_methodology": (
             "The saved trained ModernQA projection head re-scores captured "
-            "contextual quote/mention embeddings. Each future window masks "
+            "contextual quote/mention embeddings; the output reports the "
+            "maximum absolute logit reconstruction error against the original "
+            "ModernQA per-context model logits. Each future window masks "
             "candidate mentions whose start token is more than that many tokens "
             "after the quote end; all prior candidates remain eligible. Each "
             "context uses its own softmax and the original cross-context rule "
