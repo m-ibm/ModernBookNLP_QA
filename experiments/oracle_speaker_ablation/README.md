@@ -272,11 +272,13 @@ The end-to-end run requires the normal local BookNLP dependencies, spaCy model, 
 
 The original full-oracle pass remains available. The same runner now also writes
 a conservative selective-oracle pass and a separate orphan-reconciliation
-variant (`Book.reconciled_orphan.*`). It tries to merge every PERSON cluster
-without a `PROP_PER` anchor into an existing named cluster first; every
-unresolved orphan gets its own `UNKNOWN_1`, `UNKNOWN_2`, … identity and fresh
-COREF ID. It also captures complete per-case ModernQA candidate/embedding
-diagnostics for selected quote indices.
+variant (`Book.reconciled_orphan.*`) and a combined selective-pointer/
+reconciled-identity quote file (`Book.selective_reconciled_orphan.quotes`). It
+tries to merge every PERSON cluster without a `PROP_PER` anchor into an
+existing named cluster first; every unresolved orphan gets its own
+`UNKNOWN_1`, `UNKNOWN_2`, … identity and fresh COREF ID. It also captures
+complete per-case ModernQA candidate/embedding diagnostics for selected quote
+indices.
 
 See [CASE_REPLAY.md](CASE_REPLAY.md) for the methodology, output files,
 commands and limitations. The reviewed case-adjudication fixture is
