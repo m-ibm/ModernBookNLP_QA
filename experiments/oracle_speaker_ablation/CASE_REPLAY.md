@@ -34,7 +34,9 @@ Files:
 
 - `Book.selective_oracle.entities`, `.quotes`, `.book`
 - `selective_oracle_speaker_alignment.csv`
-- `Book.reconciled_orphan.entities`, `.quotes`, `.book` (orphan-linking output)
+- `Book.reconciled_orphan.entities`, `.quotes`, `.book` (baseline pointers with repaired identities);
+- `Book.selective_reconciled_orphan.quotes` (the same repaired identities with
+  selective-oracle speaker pointers).
 - `oracle_speaker_summary.json` and `oracle_speaker_report.md` contain the
   separate selective metrics, override counts and preservation counts.
 
@@ -71,9 +73,12 @@ The report is also applied to a **separate** reconciled output variant:
 cluster receives its named target's numeric COREF ID; each non-linked orphan
 receives its own fresh numeric COREF ID. The sidecar records the identity label
 for every changed cluster, including separate `UNKNOWN_n` values. Original
-baseline, full-oracle and selective-oracle outputs are left untouched. This
-makes it possible to compare how linking a fragmented nominal/pronoun chain
-changes quote-to-character assignments downstream.
+baseline, full-oracle and selective-oracle outputs are left untouched. The
+additional `Book.selective_reconciled_orphan.quotes` combines the repaired
+identity assignments with selective-oracle quote pointers, while
+`Book.reconciled_orphan.quotes` retains baseline pointers. This makes it
+possible to compare speaker correction and character-cluster repair separately
+and together.
 
 A manual mapping is recorded with its source and target IDs so it is reviewable.
 The `0:228,574:229` example is specific to the uploaded baseline run; check the
