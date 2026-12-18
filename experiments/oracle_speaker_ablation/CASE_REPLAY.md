@@ -56,7 +56,7 @@ The resolution order is:
    speaker-pointer observation.
 3. Apply an explicit, manually reviewed orphan-to-named-cluster link when
    supplied with `--manual-orphan-cluster-links`, for example
-   `--manual-orphan-cluster-links "574:229"` for the reviewed Vilyem chain in
+   `--manual-orphan-cluster-links "0:228,574:229"` for the reviewed Vilyem chain in
    the current baseline archive.
 4. Only when no named target can be identified, assign a distinct `UNKNOWN_n`
    label to that orphan cluster. `UNKNOWN_1`, `UNKNOWN_2`, etc. are individual
@@ -76,7 +76,7 @@ makes it possible to compare how linking a fragmented nominal/pronoun chain
 changes quote-to-character assignments downstream.
 
 A manual mapping is recorded with its source and target IDs so it is reviewable.
-The `574:229` example is specific to the uploaded baseline run; check the
+The `0:228,574:229` example is specific to the uploaded baseline run; check the
 cluster IDs before reusing it after any model or preprocessing change.
 
 ## 3. Per-case forensic capture
@@ -123,7 +123,7 @@ file `case_manual_adjudications.example.json` records:
   the quote's safe Vilyem anchor.
 
 These are mention-specific/quote-specific adjudications, not a global
-`sir`→character rule. Combine them with the reviewed orphan link `574:229`
+`sir`→character rule. Combine them with the reviewed orphan link `0:228,574:229`
 for q27; this links the `your`/boy chain to Vilyem's named cluster. Entity and
 COREF indices are specific to the exact baseline run. Re-check them after any
 pipeline or preprocessing change.
@@ -199,7 +199,7 @@ python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
   --source "/path/to/Chapter_Book.txt" \
   --reference-csv "/path/to/book.csv" \
   --output-dir Working_files/selective_oracle_case_audit \
-  --manual-orphan-cluster-links "574:229" \
+  --manual-orphan-cluster-links "0:228,574:229" \
   --manual-case-adjudications experiments/oracle_speaker_ablation/case_manual_adjudications.example.json
 ~~~
 
