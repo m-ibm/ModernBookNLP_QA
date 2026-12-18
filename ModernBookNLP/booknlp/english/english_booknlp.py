@@ -362,8 +362,25 @@ class EnglishBookNLP:
                     pass
 
                     
+                # Tokenize once so apostrophes can be distinguished from
+                # quotation marks using spaCy token/POS information. If an
+                # opening quote is unmatched, repair the in-memory text at the
+                # chapter boundary (or EOF) and retokenize the repaired text.
                 tokens=self.tagger.tag(data)
-                
+                repaired_data=self.quoteTagger.repair_text(data, tokens)
+                quote_text_repaired=(repaired_data != data)
+                if quote_text_repaired:
+                    data=repaired_data
+                    tokens=self.tagger.tag(data)
+
+                # Persist a small audit log for automatic punctuation repair.
+                with open(join(outFolder, "%s.quote_repairs.json" % (idd)), "w", encoding="utf-8") as repair_log:
+                    json.dump({
+                        "input_modified_in_memory": quote_text_repaired,
+                        "repairs": self.quoteTagger.last_repairs,
+                        "warnings": self.quoteTagger.last_warnings,
+                    }, repair_log, indent=2, ensure_ascii=False)
+
                 print("--- spacy: %.3f seconds ---" % (time.time() - start_time))
                 start_time=time.time()
 
