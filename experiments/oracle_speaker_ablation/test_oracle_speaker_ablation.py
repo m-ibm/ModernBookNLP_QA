@@ -457,6 +457,59 @@ class OracleSpeakerTests(unittest.TestCase):
         )
         self.assertEqual(summary["selective_oracle_overrides"], 0)
 
+    def test_manual_mention_identity_preserves_correct_quote_and_fixes_wrong_quote(self):
+        tokens = [
+            SimpleNamespace(
+                token_id=i,
+                startByte=i * 10,
+                endByte=i * 10 + 5,
+                inQuote=(i in {1, 3}),
+            )
+            for i in range(7)
+        ]
+        entities = [
+            (0, 0, "NOM_PER", "sir"),
+            (5, 5, "PROP_PER", "Borlú"),
+            (6, 6, "PROP_PER", "Corwi"),
+        ]
+        quotes = [(1, 1), (3, 3)]
+        refs = [
+            {
+                "row_no": 2, "start": 10, "end": 15,
+                "identity": "Inspector Borlú",
+                "speaker": "Inspector Borlú",
+                "expected_speaker": "Inspector Borlú",
+                "chapter": "1",
+            },
+            {
+                "row_no": 3, "start": 30, "end": 35,
+                "identity": "Lizbyet Corwi",
+                "speaker": "Lizbyet Corwi",
+                "expected_speaker": "Lizbyet Corwi",
+                "chapter": "1",
+            },
+        ]
+        mentions, rows, _summary = build_selective_oracle_speaker_map(
+            tokens,
+            entities,
+            quotes,
+            refs,
+            baseline_mentions=[0, 0],
+            baseline_assignments=[99, 10, 20],
+            manual_mention_identity_map={"0": "Inspector Borlú"},
+        )
+        self.assertEqual(mentions, [0, 2])
+        self.assertFalse(rows[0]["selective_oracle_override"])
+        self.assertEqual(
+            rows[0]["selective_action"],
+            "preserved_baseline_by_manual_mention_identity",
+        )
+        self.assertTrue(rows[1]["selective_oracle_override"])
+        self.assertEqual(
+            rows[1]["selective_action"],
+            "corrected_by_manual_mention_identity",
+        )
+
     def test_selective_oracle_does_not_claim_generic_sir_is_named_identity(self):
         tokens = [
             SimpleNamespace(
@@ -486,8 +539,12 @@ class OracleSpeakerTests(unittest.TestCase):
             baseline_mentions=[0],
             baseline_assignments=[99, 10],
         )
-        self.assertEqual(result, [1])
-        self.assertTrue(rows[0]["selective_oracle_override"])
+        self.assertEqual(result, [0])
+        self.assertFalse(rows[0]["selective_oracle_override"])
+        self.assertEqual(
+            rows[0]["selective_action"],
+            "baseline_identity_uncertain_preserved",
+        )
         self.assertNotEqual(
             rows[0]["baseline_cluster_mapping_source"],
             "unique_member_name_or_role_alias",
