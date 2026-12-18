@@ -25,7 +25,7 @@ def read_tsv(path: Path) -> list[dict[str, str]]:
     # quoting delimiters. The default csv reader silently merges rows around
     # those tokens, producing a misleadingly sparse token-ID sequence.
     with path.open(encoding="utf-8-sig", newline="") as fh:
-        return list(csv.DictReader(fh, delimiter="\\t", quoting=csv.QUOTE_NONE))
+        return list(csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE))
 
 
 def first_value(row: Mapping[str, Any], names: Sequence[str], default: Any = "") -> Any:
