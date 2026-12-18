@@ -2764,6 +2764,24 @@ def main() -> int:
             orphan_reconciliation,
         )
     )
+    orphan_reconciled_metrics = calculate_metrics(
+        entities,
+        quotes,
+        captured["alignment"],
+        captured["baseline_mentions"],
+        captured["baseline_mentions"],
+        captured["baseline_assignments"],
+        reconciled_assignments,
+    )
+    selective_reconciled_metrics = calculate_metrics(
+        entities,
+        quotes,
+        captured["alignment"],
+        captured["baseline_mentions"],
+        captured["selective_mentions"],
+        captured["baseline_assignments"],
+        reconciled_assignments,
+    )
 
     # Run downstream BookNLP serialization on the reconciled assignment copy.
     # The baseline, full-oracle and selective-oracle outputs remain untouched.
@@ -3312,6 +3330,14 @@ def main() -> int:
             "summary": {
                 key: value for key, value in orphan_reconciliation.items()
                 if key not in {"clusters", "manual_links", "missing_manual_targets"}
+            },
+            "quote_speaker_metrics": {
+                "baseline_pointers_with_reconciled_coref": (
+                    orphan_reconciled_metrics["quote_speaker_coreference"]["all_aligned"]
+                ),
+                "selective_pointers_with_reconciled_coref": (
+                    selective_reconciled_metrics["quote_speaker_coreference"]["all_aligned"]
+                ),
             },
             "manual_links": manual_orphan_links,
             "manual_mention_identity_map": manual_mention_identity_map,
