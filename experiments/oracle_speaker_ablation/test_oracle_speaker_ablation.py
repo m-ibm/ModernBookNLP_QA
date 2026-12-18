@@ -364,7 +364,7 @@ class OracleSpeakerTests(unittest.TestCase):
             {
                 "row_no": 2,
                 "start": 20,
-                "end": 30,
+                "end": 40,
                 "identity": "Inspector Borlú",
                 "speaker": "Inspector Borlú",
                 "expected_speaker": "Inspector Borlú",
