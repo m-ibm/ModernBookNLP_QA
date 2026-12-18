@@ -657,11 +657,13 @@ def build_selective_oracle_speaker_map(
     )
     summary = {
         "method": (
-            "Preserve the baseline pointer only when its baseline COREF cluster "
-            "maps uniquely to the reference speaker by member name/unique role "
-            "alias or by reference-informed quote-speaker history meeting the "
-            "specified observation and purity thresholds. Otherwise use the "
-            "same safe canonical anchor as the full oracle."
+            "Preserve the baseline pointer when its selected mention is manually "
+            "mapped to the reference identity, or its baseline COREF cluster "
+            "maps uniquely to that identity by member name/unique role alias or "
+            "very high-purity reference-informed history. Override only when "
+            "there is positive evidence of a different identity, the baseline "
+            "abstained, or the quote is manually adjudicated for correction. "
+            "Ambiguous/unmapped baseline pointers are preserved."
         ),
         "min_cluster_purity": min_cluster_purity,
         "min_cluster_observations": min_cluster_observations,
@@ -1782,6 +1784,34 @@ def _install_coref_hook(
         )
 
         reference_rows = load_reference(reference_csv)
+        known_reference_identities = {
+            str(row["identity"]) for row in reference_rows
+        }
+        invalid_manual_identities = sorted(
+            set(manual_mention_identity_map.values()) - known_reference_identities
+        )
+        if invalid_manual_identities:
+            raise ValueError(
+                "Manual entity identity map refers to identities absent from "
+                f"the reference CSV: {invalid_manual_identities}"
+            )
+        invalid_manual_mentions = sorted(
+            int(index) for index in manual_mention_identity_map
+            if not index.isdigit() or int(index) >= len(raw_entities)
+        )
+        if invalid_manual_mentions:
+            raise ValueError(
+                "Manual entity identity map contains out-of-range mention indices: "
+                f"{invalid_manual_mentions}"
+            )
+        invalid_manual_quotes = sorted(
+            index for index in manual_force_oracle_quotes if index >= len(quotes)
+        )
+        if invalid_manual_quotes:
+            raise ValueError(
+                "Manual force-oracle quote indices are out of range: "
+                f"{invalid_manual_quotes}"
+            )
         oracle_mentions, alignment, alignment_summary = build_oracle_speaker_map(
             tokens, raw_entities, quotes, reference_rows, baseline_mentions
         )
@@ -2304,7 +2334,7 @@ def main() -> int:
     parser.add_argument(
         "--selective-oracle-min-cluster-purity",
         type=float,
-        default=0.70,
+        default=0.95,
         help="Minimum reference-speaker mode purity to treat a baseline cluster as uniquely identified.",
     )
     parser.add_argument(
