@@ -1,6 +1,6 @@
 # Oracle speaker diagnostics and per-case replay
 
-These experiments are implemented on \x60experiment/oracle-speaker-coref-ablation\x60.
+These experiments are implemented on `experiment/oracle-speaker-coref-ablation`.
 They retain the original baseline and full-oracle outputs and add a third,
 selective-oracle pass plus a case-level replay bundle.
 
@@ -8,11 +8,11 @@ selective-oracle pass plus a case-level replay bundle.
 
 The original outputs remain unchanged:
 
-- \x60Book.*\x60: baseline ModernQA speaker pointers followed by ordinary LitBankCoref.
-- \x60Book.oracle.*\x60: the original full oracle, which replaces every aligned quote
+- `Book.*`: baseline ModernQA speaker pointers followed by ordinary LitBankCoref.
+- `Book.oracle.*`: the original full oracle, which replaces every aligned quote
   pointer for which a safe reference anchor exists.
 
-The new \x60Book.selective_oracle.*\x60 pass starts from the baseline pointers. It
+The new `Book.selective_oracle.*` pass starts from the baseline pointers. It
 preserves a pointer when the baseline COREF cluster maps uniquely to the
 reference speaker through either (a) a unique member name/role alias or (b) a
 reference-informed speaker-history mode meeting the configured minimum
@@ -27,41 +27,41 @@ described as an autonomous model improvement.
 
 Files:
 
-- \x60Book.selective_oracle.entities\x60, \x60.quotes\x60, \x60.book\x60
-- \x60selective_oracle_speaker_alignment.csv\x60
-- \x60oracle_speaker_summary.json\x60 and \x60oracle_speaker_report.md\x60 contain the
+- `Book.selective_oracle.entities`, `.quotes`, `.book`
+- `selective_oracle_speaker_alignment.csv`
+- `oracle_speaker_summary.json` and `oracle_speaker_report.md` contain the
   separate selective metrics, override counts and preservation counts.
 
 The thresholds can be varied with
-\x60--selective-oracle-min-cluster-purity\x60 (default \x600.70\x60) and
-\x60--selective-oracle-min-cluster-observations\x60 (default \x602\x60).
+`--selective-oracle-min-cluster-purity` (default `0.70`) and
+`--selective-oracle-min-cluster-observations` (default `2`).
 
 ## 2. Orphan cluster reconciliation and UNKNOWN identities
 
-\x60orphan_cluster_reconciliation.json\x60 audits every baseline PERSON coreference
-cluster that contains no \x60PROP_PER\x60 mention.
+`orphan_cluster_reconciliation.json` audits every baseline PERSON coreference
+cluster that contains no `PROP_PER` mention.
 
 The resolution order is:
 
 1. Link through a unique member-name or uniquely identifying professional-role
-   alias to a cluster that contains a \x60PROP_PER\x60 anchor.
+   alias to a cluster that contains a `PROP_PER` anchor.
 2. Link through repeated, high-purity reference-linked speaker history.
    This is oracle-only evidence and is deliberately stricter than a single
    speaker-pointer observation.
 3. Apply an explicit, manually reviewed orphan-to-named-cluster link when
-   supplied with \x60--manual-orphan-cluster-links\x60, for example
-   \x60--manual-orphan-cluster-links "574:229"\x60 for the reviewed Vilyem chain in
+   supplied with `--manual-orphan-cluster-links`, for example
+   `--manual-orphan-cluster-links "574:229"` for the reviewed Vilyem chain in
    the current baseline archive.
-4. Only when no named target can be identified, assign a distinct \x60UNKNOWN_n\x60
-   label to that orphan cluster. \x60UNKNOWN_1\x60, \x60UNKNOWN_2\x60, etc. are individual
+4. Only when no named target can be identified, assign a distinct `UNKNOWN_n`
+   label to that orphan cluster. `UNKNOWN_1`, `UNKNOWN_2`, etc. are individual
    identities, never one shared catch-all. Conflicted clusters are
-   \x60AMBIGUOUS_n\x60; weakly supported possible name links are
-   \x60UNRESOLVED_n\x60; a name known from a nominal mention without a proper-name
-   cluster is \x60named:<reference identity>\x60.
+   `AMBIGUOUS_n`; weakly supported possible name links are
+   `UNRESOLVED_n`; a name known from a nominal mention without a proper-name
+   cluster is `named:<reference identity>`.
 
 This is a sidecar mapping for identity reconciliation. It does not mutate the
 numeric COREF IDs in the baseline BookNLP files. A manual mapping is recorded
-with its source and target IDs so it is reviewable. The \x6074:229\x60 example is
+with its source and target IDs so it is reviewable. The `574:229` example is
 specific to the uploaded baseline run; check the cluster IDs before reusing it
 after any model or preprocessing change.
 
@@ -70,11 +70,11 @@ after any model or preprocessing change.
 By default, complete case evidence is captured for these zero-based quote
 indices from the current inquiry:
 
-\x601,3,7,9,11,13,23,27,54,79,80,81,82,83,84,95,96,1000\x60
+`1,3,7,9,11,13,23,27,54,79,80,81,82,83,84,95,96,1000`
 
-Change the list with \x60--case-quotes "7,23,27,83,95,96,1000"\x60, or disable it
-with \x60--case-quotes ""\x60. Capture is restricted to those quote IDs unless
-\x60--character-identity-experiments\x60 is also enabled (that existing experiment
+Change the list with `--case-quotes "7,23,27,83,95,96,1000"`, or disable it
+with `--case-quotes ""`. Capture is restricted to those quote IDs unless
+`--character-identity-experiments` is also enabled (that existing experiment
 requires all candidate scores and embeddings).
 
 For every selected quote and every context graph containing it, the run stores:
@@ -91,11 +91,11 @@ For every selected quote and every context graph containing it, the run stores:
 
 Output files:
 
-- \x60case_candidate_audit.jsonl\x60: human-readable, full candidate audit per
+- `case_candidate_audit.jsonl`: human-readable, full candidate audit per
   quote/context, including all context tokens.
-- \x60Book.case_replay.pt\x60: machine-readable replay bundle with tensors and model
+- `Book.case_replay.pt`: machine-readable replay bundle with tensors and model
   state.
-- \x60case_replay_metadata.json\x60: capture counts and replay limitations.
+- `case_replay_metadata.json`: capture counts and replay limitations.
 
 The binary replay bundle contains PyTorch tensors and should be loaded only
 from a trusted experiment run.
@@ -112,12 +112,12 @@ PYTHONPATH=ModernBookNLP python experiments/oracle_speaker_ablation/replay_case_
 ~~~
 
 For a focused set of cases, rerun the capture with e.g.
-\x60--case-quotes "23,27,83,95,96,1000"\x60.
+`--case-quotes "23,27,83,95,96,1000"`.
 
 The horizon means *future candidate eligibility*: all mentions at or before
 the quote end remain eligible; a future mention is eligible only when its
-start is within the specified number of tokens after the quote end. \x600\x60
-therefore tests a prior-only candidate set. \x60unbounded\x60 reconstructs the
+start is within the specified number of tokens after the quote end. `0`
+therefore tests a prior-only candidate set. `unbounded` reconstructs the
 original candidate eligibility for the captured context.
 
 For every horizon the replay:
@@ -132,33 +132,33 @@ For every horizon the replay:
    its rank in the winning context, and whether it became top-1.
 
 The replay isolates candidate future eligibility. It does **not** re-run the
-ModernBERT encoder or change the underlying \x60N=2000\x60, \x60S=512\x60 context windows.
+ModernBERT encoder or change the underlying `N=2000`, `S=512` context windows.
 Thus it can identify the smallest tested future horizon that admits the
 correct candidate or makes that candidate rank first, but it cannot prove how
 the encoder would behave if the actual transformer context boundaries changed.
-\x60minimum_future_distance_to_target_candidate\x60 in the output gives the exact
+`minimum_future_distance_to_target_candidate` in the output gives the exact
 mention-distance breakpoint at which a target-mapped candidate first enters;
 the requested horizon grid determines which model selections are evaluated.
 
-\x60--logit-bias-scale\x60 varies stored dialogue-context bias when the original run
-used \x60--speaker-ranking-mode dialogue_context\x60; it has no effect in ordinary
-\x60model\x60 mode.
+`--logit-bias-scale` varies stored dialogue-context bias when the original run
+used `--speaker-ranking-mode dialogue_context`; it has no effect in ordinary
+`model` mode.
 
 ## 5. Running the experiment
 
 The main experiment's new arguments are:
 
-- \x60--case-quotes\x60: zero-based quote IDs to audit and replay (default is the
+- `--case-quotes`: zero-based quote IDs to audit and replay (default is the
   current inquiry's case list).
-- \x60--selective-oracle-min-cluster-purity\x60: minimum reference-history purity.
-- \x60--selective-oracle-min-cluster-observations\x60: minimum history count.
-- \x60--manual-orphan-cluster-links\x60: optional manually reviewed
-  \x60orphan_coref_id:named_coref_id\x60 links.
+- `--selective-oracle-min-cluster-purity`: minimum reference-history purity.
+- `--selective-oracle-min-cluster-observations`: minimum history count.
+- `--manual-orphan-cluster-links`: optional manually reviewed
+  `orphan_coref_id:named_coref_id` links.
 
 The original full-oracle results, threshold sweep and optional character
 identity experiment remain available. Candidate auditing is selective by
 default; it does not write an all-book candidate-logit dump unless the
-existing \x60--character-identity-experiments\x60 mode requests it.
+existing `--character-identity-experiments` mode requests it.
 
 ## 6. Interpretation cautions
 
