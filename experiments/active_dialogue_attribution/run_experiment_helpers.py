@@ -20,8 +20,13 @@ from active_dialogue import (
 
 
 def read_tsv(path: Path) -> list[dict[str, str]]:
+    # BookNLP TSV fields may contain literal ASCII quote tokens (for example
+    # a standalone \`"\` token). Treating those as CSV quoting syntax can make
+    # DictReader consume tabs/newlines inside a field and silently merge rows,
+    # which looks like large gaps in token_ID_within_document. These exports
+    # are tab-delimited records, not CSV-quoted records.
     with path.open(encoding="utf-8-sig", newline="") as fh:
-        return list(csv.DictReader(fh, delimiter="\t"))
+        return list(csv.DictReader(fh, delimiter="\t", quoting=csv.QUOTE_NONE))
 
 
 def first_value(row: Mapping[str, Any], names: Sequence[str], default: Any = "") -> Any:
