@@ -523,9 +523,22 @@ class GraphQuotationAttribution:
                                 for quote_index in quote_ids_empty:
                                     if quote_index is None or quote_index < 0:
                                         continue
+                                    context_span = None
+                                    context_node_id = None
+                                    if hasattr(g, "context_spans") and g.context_spans[bs]:
+                                        context_span = list(g.context_spans[bs][0])
+                                    if hasattr(g, "context_ids") and g.context_ids[bs]:
+                                        context_node_id = str(g.context_ids[bs][0])
                                     self.last_candidate_score_audit.append({
                                         "quote_index": int(quote_index),
                                         "context_graph_index": int(this_context_index),
+                                        "context_node_id": context_node_id,
+                                        "context_start_token": (
+                                            int(context_span[0]) if context_span else None
+                                        ),
+                                        "context_end_token": (
+                                            int(context_span[1]) if context_span else None
+                                        ),
                                         "candidate_entity_indices": [],
                                         "candidate_logits": [],
                                         "model_candidate_logits": [],
