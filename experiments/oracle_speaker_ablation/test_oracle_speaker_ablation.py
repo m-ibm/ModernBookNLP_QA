@@ -532,8 +532,8 @@ class OracleSpeakerTests(unittest.TestCase):
             "expected_speaker": "Inspector Borlú",
             "chapter": "1",
         }]
-        # With a single observation, the mixed/generic sir cluster has no
-        # reliable cluster history. The safe named anchor is used.
+        # With a single observation, the generic "sir" cluster does not
+        # establish which person this occurrence refers to; keep it unchanged.
         result, rows, _summary = build_selective_oracle_speaker_map(
             tokens, entities, quotes, refs,
             baseline_mentions=[0],
