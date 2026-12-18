@@ -364,6 +364,266 @@ def _speaker_for_quote(index: int, mentions: list[int | None], assignments: list
     return assignments[mention]
 
 
+
+
+def build_selective_oracle_speaker_map(
+    tokens: list[Any],
+    entities: list[tuple[Any, ...]],
+    quotes: list[tuple[int, int]],
+    reference_rows: list[dict[str, Any]],
+    baseline_mentions: list[int | None],
+    baseline_assignments: list[Any],
+    min_cluster_purity: float = 0.70,
+    min_cluster_observations: int = 2,
+) -> tuple[list[int | None], list[dict[str, Any]], dict[str, Any]]:
+    """Correct only quote pointers whose baseline COREF identity is not already
+    supported as the reference speaker.
+
+    A baseline cluster is considered identifiable by (1) unambiguous mention
+    aliases in its member PER mentions, including a role prefix only when that
+    role uniquely identifies one reference character in this book, or (2) a
+    sufficiently consistent history of aligned baseline quote assignments.
+    The latter is explicitly reference-informed and is used only for this
+    selective-oracle diagnostic, never as an inference-time feature.
+    """
+    if not 0.0 <= min_cluster_purity <= 1.0:
+        raise ValueError("min_cluster_purity must be between 0 and 1")
+    if min_cluster_observations < 1:
+        raise ValueError("min_cluster_observations must be at least 1")
+
+    full_oracle_mentions, alignment, full_summary = build_oracle_speaker_map(
+        tokens, entities, quotes, reference_rows, baseline_mentions
+    )
+    _aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
+
+    # A professional role may identify a single character (for example,
+    # "Inspector" -> Inspector Borlú). Never treat greetings such as "sir"
+    # as identity aliases: they are address relations, not names.
+    safe_role_prefixes = {
+        "inspector", "detective", "senior", "chief", "commissar", "sergeant",
+        "officer", "captain", "lieutenant", "major", "colonel", "constable",
+        "marshal", "minister", "president", "judge",
+    }
+    role_to_identities: dict[str, set[str]] = collections.defaultdict(set)
+    grouped_reference: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for reference in reference_rows:
+        grouped_reference[str(reference["identity"])].append(reference)
+    for identity, rows in grouped_reference.items():
+        for row in rows:
+            for label in (identity, row.get("speaker"), row.get("expected_speaker")):
+                parts = word_tokens(label)
+                prefix = []
+                for part in parts:
+                    if part not in safe_role_prefixes:
+                        break
+                    prefix.append(part)
+                    role_to_identities["".join(prefix)].add(identity)
+    for role_alias, identities in role_to_identities.items():
+        if len(identities) == 1:
+            alias_to_identities[role_alias].update(identities)
+
+    cluster_alias_identities: dict[str, set[str]] = collections.defaultdict(set)
+    for entity_index, entity in enumerate(entities):
+        _start, _end, prop, ner_type, text = entity_fields(entity)
+        if ner_type != "PER" or prop == "PRON" or entity_index >= len(baseline_assignments):
+            continue
+        cluster = baseline_assignments[entity_index]
+        if cluster is None:
+            continue
+        matched = set()
+        for alias in entity_alias_keys(text):
+            matched.update(alias_to_identities.get(alias, set()))
+        if matched:
+            cluster_alias_identities[str(cluster)].update(matched)
+
+    # Reference identities observed among baseline quote pointers provide a
+    # second, lower-confidence way to identify fragmented/unnamed clusters.
+    quote_observations: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for row in alignment:
+        if row.get("reference_overlap_status") != "aligned":
+            continue
+        quote_index = int(row["quote_index"])
+        cluster = _speaker_for_quote(
+            quote_index, baseline_mentions, baseline_assignments
+        )
+        if cluster is not None:
+            quote_observations[str(cluster)][str(row["reference_identity"])] += 1
+
+    cluster_mapping: dict[str, dict[str, Any]] = {}
+    all_clusters = (
+        set(cluster_alias_identities)
+        | set(quote_observations)
+        | {
+            str(value) for value in baseline_assignments
+            if value is not None
+        }
+    )
+    for cluster in all_clusters:
+        alias_identities = cluster_alias_identities.get(cluster, set())
+        observations = quote_observations.get(cluster, collections.Counter())
+        if len(alias_identities) == 1:
+            cluster_mapping[cluster] = {
+                "identity": next(iter(alias_identities)),
+                "source": "unique_member_name_or_role_alias",
+                "purity": 1.0,
+                "observation_count": int(sum(observations.values())),
+                "alias_identity_count": 1,
+                "status": "uniquely_mapped",
+            }
+        elif len(alias_identities) > 1:
+            cluster_mapping[cluster] = {
+                "identity": None,
+                "source": "conflicting_member_aliases",
+                "purity": 0.0,
+                "observation_count": int(sum(observations.values())),
+                "alias_identity_count": len(alias_identities),
+                "status": "ambiguous",
+            }
+        elif observations:
+            total = sum(observations.values())
+            ordered = observations.most_common()
+            top_identity, top_count = ordered[0]
+            tied = len(ordered) > 1 and ordered[1][1] == top_count
+            purity = top_count / total
+            if (
+                not tied
+                and total >= min_cluster_observations
+                and purity >= min_cluster_purity
+            ):
+                cluster_mapping[cluster] = {
+                    "identity": top_identity,
+                    "source": "baseline_quote_reference_mode",
+                    "purity": purity,
+                    "observation_count": int(total),
+                    "alias_identity_count": 0,
+                    "status": "uniquely_mapped",
+                }
+            else:
+                cluster_mapping[cluster] = {
+                    "identity": None,
+                    "source": "insufficient_or_mixed_quote_history",
+                    "purity": purity,
+                    "observation_count": int(total),
+                    "alias_identity_count": 0,
+                    "status": "ambiguous" if tied else "unresolved",
+                }
+        else:
+            cluster_mapping[cluster] = {
+                "identity": None,
+                "source": "no_identity_evidence",
+                "purity": 0.0,
+                "observation_count": 0,
+                "alias_identity_count": 0,
+                "status": "unresolved",
+            }
+
+    selective_mentions = list(baseline_mentions)
+    selective_rows = []
+    counts = collections.Counter()
+    for row in alignment:
+        result = dict(row)
+        if row.get("reference_overlap_status") != "aligned":
+            result.update({
+                "selective_oracle_override": False,
+                "selective_action": "not_reference_aligned",
+            })
+            selective_rows.append(result)
+            continue
+
+        quote_index = int(row["quote_index"])
+        baseline_mention = (
+            baseline_mentions[quote_index]
+            if quote_index < len(baseline_mentions) else None
+        )
+        baseline_cluster = _speaker_for_quote(
+            quote_index, baseline_mentions, baseline_assignments
+        )
+        mapping = (
+            cluster_mapping.get(str(baseline_cluster))
+            if baseline_cluster is not None else None
+        ) or {
+            "identity": None,
+            "source": "no_baseline_speaker_cluster",
+            "purity": 0.0,
+            "observation_count": 0,
+            "alias_identity_count": 0,
+            "status": "unresolved",
+        }
+        reference_identity = str(row["reference_identity"])
+        anchor_value = row.get("anchor_entity_index")
+        try:
+            anchor = int(anchor_value) if anchor_value not in (None, "") else None
+        except (TypeError, ValueError):
+            anchor = None
+
+        if mapping["identity"] == reference_identity and baseline_mention is not None:
+            action = "preserved_baseline_already_correct"
+            counts[action] += 1
+        elif anchor is None:
+            action = "no_safe_anchor_kept_baseline"
+            counts[action] += 1
+        else:
+            selective_mentions[quote_index] = anchor
+            if baseline_mention is None:
+                action = "filled_baseline_abstention"
+            elif mapping["status"] == "ambiguous":
+                action = "corrected_ambiguous_baseline_cluster"
+            elif mapping["identity"] is not None:
+                action = "corrected_mapped_wrong_identity"
+            else:
+                action = "corrected_unmapped_baseline_cluster"
+            counts[action] += 1
+
+        selective_override = (
+            baseline_mention != selective_mentions[quote_index]
+        )
+        result.update({
+            "selective_oracle_override": bool(selective_override),
+            "selective_action": action,
+            "baseline_speaker_cluster": baseline_cluster,
+            "baseline_cluster_reference_identity": mapping["identity"] or "",
+            "baseline_cluster_mapping_source": mapping["source"],
+            "baseline_cluster_mapping_status": mapping["status"],
+            "baseline_cluster_reference_purity": float(mapping["purity"]),
+            "baseline_cluster_reference_observations": int(mapping["observation_count"]),
+            "selective_anchor_entity_index": (
+                anchor if selective_override else ""
+            ),
+        })
+        # Keep calculate_metrics' overridden subset aligned with this variant.
+        result["oracle_override"] = bool(selective_override)
+        selective_rows.append(result)
+
+    counts["selective_oracle_overrides"] = sum(
+        1 for row in selective_rows if row.get("selective_oracle_override")
+    )
+    counts["aligned_reference_quotes"] = sum(
+        1 for row in selective_rows
+        if row.get("reference_overlap_status") == "aligned"
+    )
+    mapping_counts = collections.Counter(
+        row.get("status", "unknown") for row in cluster_mapping.values()
+    )
+    summary = {
+        "method": (
+            "Preserve the baseline pointer only when its baseline COREF cluster "
+            "maps uniquely to the reference speaker by member name/unique role "
+            "alias or by reference-informed quote-speaker history meeting the "
+            "specified observation and purity thresholds. Otherwise use the "
+            "same safe canonical anchor as the full oracle."
+        ),
+        "min_cluster_purity": min_cluster_purity,
+        "min_cluster_observations": min_cluster_observations,
+        "baseline_clusters": len(cluster_mapping),
+        "baseline_clusters_uniquely_mapped": mapping_counts["uniquely_mapped"],
+        "baseline_clusters_ambiguous": mapping_counts["ambiguous"],
+        "baseline_clusters_unresolved": mapping_counts["unresolved"],
+        **dict(counts),
+        "full_oracle_summary": full_summary,
+    }
+    return selective_mentions, selective_rows, summary
+
+
 def calculate_metrics(
     entities: list[tuple[Any, ...]],
     quotes: list[tuple[int, int]],
