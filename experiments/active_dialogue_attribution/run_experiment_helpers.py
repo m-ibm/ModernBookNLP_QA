@@ -63,17 +63,59 @@ def load_book_dir(book_dir: Path):
             "endByte": as_int(first_value(row, ("byte_offset", "endByte", "end_char")), 0),
             "chapter": chapter, "inQuote": False,
         })
+    # Source token IDs are normally contiguous, but some valid BookNLP/
+    # ModernBookNLP exports start at a nonzero offset. Normalize the entire
+    # coordinate system together because the oracle alignment helper indexes
+    # token objects by token ID and quote/entity spans use the same IDs.
+    source_ids = [x["token_id"] for x in tokens]
+    if not source_ids:
+        raise ValueError(f"No token rows found in {book_dir / 'Book.tokens'}")
+    duplicate_ids = sorted(
+        token_id for token_id, count in Counter(source_ids).items() if count > 1
+    )
+    if duplicate_ids:
+        raise ValueError(
+            "Book.tokens contains duplicate token IDs; examples: "
+            + ", ".join(map(str, duplicate_ids[:10]))
+        )
+    source_ids = sorted(source_ids)
+    source_min, source_max = source_ids[0], source_ids[-1]
+    expected_count = source_max - source_min + 1
+    if len(source_ids) != expected_count:
+        present = set(source_ids)
+        missing_ids = [
+            value for value in range(source_min, source_max + 1)
+            if value not in present
+        ][:10]
+        raise ValueError(
+            "Book.tokens token IDs are not contiguous. "
+            f"Observed {len(source_ids)} IDs from {source_min} to {source_max}; "
+            f"missing examples: {missing_ids}. Refusing to silently lose or "
+            "misalign token spans."
+        )
+
+    token_id_map = {source_id: source_id - source_min for source_id in source_ids}
+    for token in tokens:
+        original_id = token["token_id"]
+        original_head = token["dephead"]
+        token["token_id"] = token_id_map[original_id]
+        # A self-headed root and all ordinary dependency heads are remapped.
+        # Unknown/sentinel heads are made self-headed rather than accidentally
+        # pointing at a real token after the coordinate shift.
+        token["dephead"] = token_id_map.get(original_head, token["token_id"])
     tokens.sort(key=lambda x: x["token_id"])
-    if [x["token_id"] for x in tokens] != list(range(len(tokens))):
-        raise ValueError("Book.tokens IDs must be contiguous and zero-based")
     token_by_id = {x["token_id"]: x for x in tokens}
 
     entities = []
     for row in entity_rows:
         start = as_int(first_value(row, ("start_token", "start", "start_token_id")))
         end = as_int(first_value(row, ("end_token", "end", "end_token_id")))
-        if start is None or end is None or start < 0 or end < start:
+        if (
+            start is None or end is None or end < start
+            or start not in token_id_map or end not in token_id_map
+        ):
             continue
+        start, end = token_id_map[start], token_id_map[end]
         prop = str(first_value(row, ("prop", "proper"))).upper()
         cat = str(first_value(row, ("cat", "ner_cat", "category"))).upper()
         if not cat:
@@ -91,13 +133,20 @@ def load_book_dir(book_dir: Path):
     for row in quote_rows:
         start = as_int(first_value(row, ("quote_start", "start_token", "start")))
         end = as_int(first_value(row, ("quote_end", "end_token", "end")))
-        if start is None or end is None or start < 0 or end < start:
+        if start is None or end is None or end < start:
             continue
+        if start not in token_id_map or end not in token_id_map:
+            raise ValueError(
+                f"Book.quotes span {start}:{end} references token IDs absent "
+                "from Book.tokens"
+            )
+        mention_start = as_int(first_value(row, ("mention_start",)))
+        mention_end = as_int(first_value(row, ("mention_end",)))
         quotes.append({
-            "start": start, "end": end,
+            "start": token_id_map[start], "end": token_id_map[end],
             "quote_text": str(first_value(row, ("quote", "quote_text", "text"))),
-            "mention_start": as_int(first_value(row, ("mention_start",))),
-            "mention_end": as_int(first_value(row, ("mention_end",))),
+            "mention_start": token_id_map.get(mention_start),
+            "mention_end": token_id_map.get(mention_end),
             "mention_phrase": str(first_value(row, ("mention_phrase",))),
             "char_id": clean_coref(first_value(row, ("char_id",))),
         })
