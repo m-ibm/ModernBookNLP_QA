@@ -9,6 +9,7 @@ from oracle_speaker_ablation import (
     b3_metrics,
     build_identity_aliases,
     build_oracle_speaker_map,
+    build_orphan_cluster_reconciliation,
     build_selective_oracle_speaker_map,
     entity_alias_keys,
     evaluate_character_candidate_recall,
@@ -450,6 +451,47 @@ class OracleSpeakerTests(unittest.TestCase):
             rows[0]["baseline_cluster_mapping_source"],
             "unique_member_name_or_role_alias",
         )
+
+
+    def test_orphan_reconciliation_links_named_clusters_and_numbers_unknowns(self):
+        entities = [
+            (0, 0, "PROP_PER", "Borlú"),
+            (1, 1, "NOM_PER", "Inspector Borlú"),
+            (2, 2, "PROP_PER", "Vilyem Barichi"),
+            (3, 3, "NOM_PER", "the boy"),
+            (4, 4, "NOM_PER", "a man"),
+            (5, 5, "NOM_PER", "a woman"),
+        ]
+        assignments = [228, 3929, 229, 574, 583, 584]
+        reference_rows = [
+            {
+                "identity": "Inspector Borlú",
+                "speaker": "Inspector Borlú",
+                "expected_speaker": "Inspector Borlú",
+            },
+            {
+                "identity": "Vilyem Barichi",
+                "speaker": "Vilyem Barichi",
+                "expected_speaker": "Vilyem Barichi",
+            },
+        ]
+        result = build_orphan_cluster_reconciliation(
+            entities,
+            assignments,
+            alignment=[],
+            reference_rows=reference_rows,
+            manual_links={"574": "229"},
+        )
+        rows = {
+            row["orphan_coref_id"]: row
+            for row in result["clusters"]
+        }
+        self.assertEqual(rows["3929"]["assigned_identity"], "coref:228")
+        self.assertEqual(rows["3929"]["link_method"], "unique_member_name_or_role_alias")
+        self.assertEqual(rows["574"]["assigned_identity"], "coref:229")
+        self.assertEqual(rows["574"]["link_method"], "manual_reviewed_orphan_to_PROP_PER_cluster")
+        self.assertEqual(rows["583"]["assigned_identity"], "UNKNOWN_1")
+        self.assertEqual(rows["584"]["assigned_identity"], "UNKNOWN_2")
 
 
 if __name__ == "__main__":
