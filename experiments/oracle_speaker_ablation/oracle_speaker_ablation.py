@@ -2792,6 +2792,15 @@ def main() -> int:
         json.dumps(reconciled_book, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    # Same repaired identity IDs, but with the selective-oracle quote pointers.
+    write_quotes(
+        output_dir / f"{args.book_id}.selective_reconciled_orphan.quotes",
+        tokens,
+        quotes,
+        captured["selective_mentions"],
+        reconciled_entities,
+        reconciled_assignments,
+    )
 
     orphan_reconciliation_path = (
         output_dir / "orphan_cluster_reconciliation.json"
@@ -3285,6 +3294,7 @@ def main() -> int:
                 f"{args.book_id}.reconciled_orphan.entities",
                 f"{args.book_id}.reconciled_orphan.quotes",
                 f"{args.book_id}.reconciled_orphan.book",
+                f"{args.book_id}.selective_reconciled_orphan.quotes",
             ],
             "summary": {
                 key: value for key, value in orphan_reconciliation.items()
