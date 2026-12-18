@@ -2134,6 +2134,102 @@ def main() -> int:
         json.dumps(oracle_book, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     write_alignment(output_dir / "oracle_speaker_alignment.csv", captured["alignment"])
+
+    selective_assignments = captured["selective_assignments"]
+    selective_mentions = captured["selective_mentions"]
+    write_entities(
+        output_dir / f"{args.book_id}.selective_oracle.entities",
+        entities,
+        selective_assignments,
+    )
+    write_quotes(
+        output_dir / f"{args.book_id}.selective_oracle.quotes",
+        tokens,
+        quotes,
+        selective_mentions,
+        entities,
+        selective_assignments,
+    )
+    selective_book = nlp.get_syntax(
+        tokens,
+        entities,
+        selective_assignments,
+        captured["selective_genders"],
+    )
+    (output_dir / f"{args.book_id}.selective_oracle.book").write_text(
+        json.dumps(selective_book, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    write_alignment(
+        output_dir / "selective_oracle_speaker_alignment.csv",
+        captured["selective_alignment"],
+    )
+
+    case_score_audit = captured["case_candidate_score_audit"]
+    case_embedding_audit = captured["case_candidate_embedding_audit"]
+    case_audit_outputs = {}
+    if case_quote_indices:
+        available_case_ids = {
+            int(row.get("quote_index", -1)) for row in case_score_audit
+        }
+        missing_cases = sorted(case_quote_indices - available_case_ids)
+        if missing_cases:
+            print(
+                "WARNING: no candidate-score records were captured for case quote(s): "
+                + ", ".join(map(str, missing_cases)),
+                flush=True,
+            )
+        candidate_audit_path = output_dir / "case_candidate_audit.jsonl"
+        audit_rows_written = write_case_candidate_audit(
+            candidate_audit_path,
+            case_score_audit,
+            entities,
+            quotes,
+            tokens,
+            captured["alignment"],
+            captured["baseline_mentions"],
+            captured["baseline_assignments"],
+            selective_mentions,
+            selective_assignments,
+        )
+        replay_path = output_dir / f"{args.book_id}.case_replay.pt"
+        write_case_replay_bundle(
+            replay_path,
+            case_quote_indices=case_quote_indices,
+            score_audit=case_score_audit,
+            embedding_audit=case_embedding_audit,
+            entities=entities,
+            quotes=quotes,
+            tokens=tokens,
+            reference_rows=load_reference(reference_csv),
+            alignment=captured["alignment"],
+            baseline_mentions=captured["baseline_mentions"],
+            baseline_assignments=captured["baseline_assignments"],
+            selective_mentions=selective_mentions,
+            selective_assignments=selective_assignments,
+            projection_state=nlp.quote_attrib.model.proj.state_dict(),
+            ranking_mode=args.speaker_ranking_mode,
+        )
+        case_audit_outputs = {
+            "requested_quote_indices": sorted(case_quote_indices),
+            "candidate_score_quote_count": len(available_case_ids),
+            "candidate_context_records": len(case_score_audit),
+            "embedding_context_records": len(case_embedding_audit),
+            "detailed_case_jsonl_rows": audit_rows_written,
+            "candidate_audit_file": candidate_audit_path.name,
+            "replay_bundle_file": replay_path.name,
+            "replay_bundle_note": (
+                "Replay recomputes the trained quote/mention projection head over "
+                "captured contextual embeddings while changing future-candidate "
+                "eligibility. It does not rerun the ModernBERT encoder or change "
+                "the context-window tokenization."
+            ),
+        }
+        (output_dir / "case_replay_metadata.json").write_text(
+            json.dumps(case_audit_outputs, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
     if captured.get("threshold_grid"):
         grid_path = output_dir / "speaker_pointer_threshold_grid.csv"
         with grid_path.open("w", encoding="utf-8", newline="") as grid_out:
@@ -2493,6 +2589,9 @@ def main() -> int:
         "experiment_settings": {
             "no_anchor_audit_context_window_tokens": args.no_anchor_context_tokens,
             "speaker_ranking_mode": args.speaker_ranking_mode,
+            "case_quote_indices": sorted(case_quote_indices),
+            "selective_oracle_min_cluster_purity": args.selective_oracle_min_cluster_purity,
+            "selective_oracle_min_cluster_observations": args.selective_oracle_min_cluster_observations,
             "character_identity_experiments": args.character_identity_experiments,
             "character_local_radius": args.character_local_radius,
             "reporting_verbs": reporting_verbs or "package_default",
@@ -2508,6 +2607,27 @@ def main() -> int:
         },
         "alignment": captured["alignment_summary"],
         "metrics": captured["metrics"],
+        "selective_oracle": {
+            "method": captured["selective_summary"],
+            "metrics": captured["selective_metrics"],
+            "alignment_file": "selective_oracle_speaker_alignment.csv",
+            "files": [
+                f"{args.book_id}.selective_oracle.entities",
+                f"{args.book_id}.selective_oracle.quotes",
+                f"{args.book_id}.selective_oracle.book",
+                "selective_oracle_speaker_alignment.csv",
+            ],
+            "interpretation": (
+                "Preserves a baseline speaker pointer when its baseline COREF "
+                "cluster maps uniquely to the quote's reference speaker by an "
+                "unambiguous member name/unique professional role or by the "
+                "configured reference-informed quote-history purity rule. "
+                "Otherwise it uses the safe full-oracle anchor when available. "
+                "This is a selective, reference-informed diagnostic, not an "
+                "inference-time speaker mapping rule."
+            ),
+        },
+        "case_replay": case_audit_outputs,
         "character_identity_experiments": {
             "enabled": bool(args.character_identity_experiments),
             "identity_bootstrap": (
@@ -2553,6 +2673,8 @@ def main() -> int:
 
     q_all = captured["metrics"]["quote_speaker_coreference"]["all_aligned"]
     q_oracle = captured["metrics"]["quote_speaker_coreference"]["oracle_overridden"]
+    q_selective_all = captured["selective_metrics"]["quote_speaker_coreference"]["all_aligned"]
+    q_selective_override = captured["selective_metrics"]["quote_speaker_coreference"]["oracle_overridden"]
     fp = captured["metrics"]["first_person_pronouns_inside_aligned_quotes"]
     report = [
         "# Oracle-speaker coreference ablation",
@@ -2569,10 +2691,15 @@ def main() -> int:
         "",
         "## Quote-speaker coreference (B-cubed)",
         "",
-        "| Subset | n | Baseline F1 | Oracle F1 | Delta (pp) |",
-        "|---|---:|---:|---:|---:|",
-        f"| All aligned | {q_all['baseline']['n']} | {100*q_all['baseline']['f1']:.2f}% | {100*q_all['oracle']['f1']:.2f}% | {100*q_all['delta_f1']:+.2f} |",
-        f"| Oracle-overridden | {q_oracle['baseline']['n']} | {100*q_oracle['baseline']['f1']:.2f}% | {100*q_oracle['oracle']['f1']:.2f}% | {100*q_oracle['delta_f1']:+.2f} |",
+        "| Subset | n | Baseline F1 | Full-oracle F1 | Selective-oracle F1 | Selective Δ (pp) |",
+        "|---|---:|---:|---:|---:|---:|",
+        f"| All aligned | {q_all['baseline']['n']} | {100*q_all['baseline']['f1']:.2f}% | {100*q_all['oracle']['f1']:.2f}% | {100*q_selective_all['oracle']['f1']:.2f}% | {100*q_selective_all['delta_f1']:+.2f} |",
+        f"| Full-oracle overridden | {q_oracle['baseline']['n']} | {100*q_oracle['baseline']['f1']:.2f}% | {100*q_oracle['oracle']['f1']:.2f}% | — | — |",
+        f"| Selective-oracle overridden | {q_selective_override['baseline']['n']} | — | — | {100*q_selective_override['oracle']['f1']:.2f}% | {100*q_selective_override['delta_f1']:+.2f} |",
+        "",
+        f"- Selective-oracle overrides: {captured['selective_summary'].get('selective_oracle_overrides', 0)}",
+        f"- Baseline pointers preserved as already correct: {captured['selective_summary'].get('preserved_baseline_already_correct', 0)}",
+        f"- Aligned quotes with no safe correction anchor: {captured['selective_summary'].get('no_safe_anchor_kept_baseline', 0)}",
         "",
         "## First-person pronouns inside aligned quotes",
         "",
@@ -2581,7 +2708,12 @@ def main() -> int:
         f"- Oracle B-cubed F1: {100*fp['oracle']['f1']:.2f}%",
         f"- Delta: {100*fp['delta_f1']:+.2f} percentage points",
         "",
-        "The standard Book.entities / Book.quotes / Book.book files are the predicted-speaker baseline. The Book.oracle.* files contain the oracle coreference pass. See oracle_speaker_alignment.csv for each quote's anchor or fallback reason.",
+        "The standard Book.entities / Book.quotes / Book.book files are the predicted-speaker baseline. The Book.oracle.* files contain the full oracle pass; Book.selective_oracle.* contains the selective pass. See both alignment CSVs for per-quote decisions.",
+        "",
+        "The selective pass preserves a baseline speaker cluster only when it maps uniquely to the reference speaker. Its cluster-history mapping uses reference labels and is intentionally an oracle-only diagnostic.",
+        "",
+        f"Case-forensic quote IDs: {', '.join(map(str, sorted(case_quote_indices))) if case_quote_indices else 'disabled'}.",
+        "case_candidate_audit.jsonl contains full per-context candidate lists, scores/logits, mention spans and context text. Book.case_replay.pt stores the paired contextual embeddings and trained scoring head for future-window replays.",
     ]
     (output_dir / "oracle_speaker_report.md").write_text("\n".join(report) + "\n", encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
