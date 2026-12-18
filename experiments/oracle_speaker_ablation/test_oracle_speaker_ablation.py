@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from booknlp.english.character_identity import build_character_identity_registry
 from oracle_speaker_ablation import (
     b3_metrics,
+    apply_orphan_cluster_reconciliation,
     build_identity_aliases,
     build_oracle_speaker_map,
     build_orphan_cluster_reconciliation,
@@ -550,6 +551,62 @@ class OracleSpeakerTests(unittest.TestCase):
             "unique_member_name_or_role_alias",
         )
 
+
+    def test_apply_orphan_reconciliation_merges_named_and_assigns_unique_unknown_ids(self):
+        baseline = [228, 3929, 229, 574, 583, 584]
+        report = {
+            "clusters": [
+                {
+                    "orphan_coref_id": "3929",
+                    "assigned_identity": "coref:228",
+                    "status": "linked",
+                    "target_named_coref_id": "228",
+                    "suggested_reference_identity": "Inspector Borlú",
+                },
+                {
+                    "orphan_coref_id": "574",
+                    "assigned_identity": "coref:229",
+                    "status": "linked",
+                    "target_named_coref_id": "229",
+                    "suggested_reference_identity": "Vilyem Barichi",
+                },
+                {
+                    "orphan_coref_id": "583",
+                    "assigned_identity": "UNKNOWN_1",
+                    "status": "unresolved_no_named_link",
+                    "target_named_coref_id": "",
+                    "suggested_reference_identity": "",
+                },
+                {
+                    "orphan_coref_id": "584",
+                    "assigned_identity": "UNKNOWN_2",
+                    "status": "unresolved_no_named_link",
+                    "target_named_coref_id": "",
+                    "suggested_reference_identity": "",
+                },
+            ]
+        }
+        reconciled, updated = apply_orphan_cluster_reconciliation(
+            baseline, report
+        )
+        self.assertEqual(reconciled[:4], [228, 228, 229, 229])
+        self.assertNotEqual(reconciled[4], reconciled[5])
+        self.assertGreater(reconciled[4], max(baseline))
+        self.assertGreater(reconciled[5], max(baseline))
+        self.assertEqual(
+            updated["reconciled_identity_labels"][str(reconciled[4])],
+            "UNKNOWN_1",
+        )
+        self.assertEqual(
+            updated["reconciled_identity_labels"][str(reconciled[5])],
+            "UNKNOWN_2",
+        )
+        self.assertEqual(
+            updated["reconciled_identity_labels"]["228"],
+            "Inspector Borlú",
+        )
+        self.assertEqual(baseline, [228, 3929, 229, 574, 583, 584])
+        self.assertTrue(updated["reconciliation_applied"])
 
     def test_orphan_reconciliation_links_named_clusters_and_numbers_unknowns(self):
         entities = [
