@@ -9,6 +9,7 @@ from oracle_speaker_ablation import (
     b3_metrics,
     build_identity_aliases,
     build_oracle_speaker_map,
+    build_selective_oracle_speaker_map,
     entity_alias_keys,
     evaluate_character_candidate_recall,
     norm,
@@ -341,6 +342,102 @@ class OracleSpeakerTests(unittest.TestCase):
         self.assertEqual(result["overall"]["ambiguous_alias_mention_count"], 1)
         self.assertEqual(
             result["overall"]["candidate_recall_given_identity_detected"], 0.0
+        )
+
+
+    def test_selective_oracle_preserves_correct_pointer_and_repairs_wrong_pointer(self):
+        tokens = [
+            SimpleNamespace(
+                token_id=i,
+                startByte=i * 10,
+                endByte=i * 10 + 10,
+                inQuote=(i in {2, 3}),
+            )
+            for i in range(4)
+        ]
+        entities = [
+            (0, 0, "PROP_PER", "Borlú"),
+            (1, 1, "PROP_PER", "Gadlem"),
+        ]
+        quotes = [(2, 3)]
+        refs = [{
+            "row_no": 2,
+            "start": 20,
+            "end": 40,
+            "identity": "Inspector Borlú",
+            "speaker": "Inspector Borlú",
+            "expected_speaker": "Inspector Borlú",
+            "chapter": "1",
+        }]
+
+        preserved, preserved_rows, preserved_summary = (
+            build_selective_oracle_speaker_map(
+                tokens, entities, quotes, refs,
+                baseline_mentions=[0],
+                baseline_assignments=[10, 20],
+            )
+        )
+        self.assertEqual(preserved, [0])
+        self.assertFalse(preserved_rows[0]["selective_oracle_override"])
+        self.assertEqual(
+            preserved_rows[0]["selective_action"],
+            "preserved_baseline_already_correct",
+        )
+        self.assertEqual(
+            preserved_summary["selective_oracle_overrides"], 0
+        )
+
+        corrected, corrected_rows, corrected_summary = (
+            build_selective_oracle_speaker_map(
+                tokens, entities, quotes, refs,
+                baseline_mentions=[1],
+                baseline_assignments=[10, 20],
+            )
+        )
+        self.assertEqual(corrected, [0])
+        self.assertTrue(corrected_rows[0]["selective_oracle_override"])
+        self.assertEqual(
+            corrected_rows[0]["selective_action"],
+            "corrected_mapped_wrong_identity",
+        )
+        self.assertEqual(
+            corrected_summary["selective_oracle_overrides"], 1
+        )
+
+    def test_selective_oracle_does_not_claim_generic_sir_is_named_identity(self):
+        tokens = [
+            SimpleNamespace(
+                token_id=i,
+                startByte=i * 10,
+                endByte=i * 10 + 5,
+                inQuote=(i == 2),
+            )
+            for i in range(4)
+        ]
+        entities = [
+            (0, 0, "NOM_PER", "sir"),
+            (1, 1, "PROP_PER", "Borlú"),
+        ]
+        quotes = [(2, 2)]
+        refs = [{
+            "row_no": 2, "start": 20, "end": 25,
+            "identity": "Inspector Borlú",
+            "speaker": "Inspector Borlú",
+            "expected_speaker": "Inspector Borlú",
+            "chapter": "1",
+        }]
+        # With a single observation, the mixed/generic sir cluster has no
+        # reliable cluster history. The safe named anchor is used.
+        result, rows, _summary = build_selective_oracle_speaker_map(
+            tokens, entities, quotes, refs,
+            baseline_mentions=[0],
+            baseline_assignments=[99, 10],
+        )
+        self.assertEqual(result, [1])
+        self.assertTrue(rows[0]["selective_oracle_override"])
+        self.assertNotEqual(
+            rows[0]["baseline_cluster_mapping_source"],
+            "unique_member_name_or_role_alias",
         )
 
 
