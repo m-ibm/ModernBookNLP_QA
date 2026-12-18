@@ -373,9 +373,11 @@ def build_selective_oracle_speaker_map(
     reference_rows: list[dict[str, Any]],
     baseline_mentions: list[int | None],
     baseline_assignments: list[Any],
-    min_cluster_purity: float = 0.70,
+    min_cluster_purity: float = 0.95,
     min_cluster_observations: int = 2,
     manual_cluster_links: dict[str, str] | None = None,
+    manual_mention_identity_map: dict[str, str] | None = None,
+    manual_force_oracle_quotes: set[int] | None = None,
     precomputed_oracle_result: tuple[
         list[int | None], list[dict[str, Any]], dict[str, Any]
     ] | None = None,
@@ -580,23 +582,46 @@ def build_selective_oracle_speaker_map(
         except (TypeError, ValueError):
             anchor = None
 
-        if mapping["identity"] == reference_identity and baseline_mention is not None:
+        manual_mention_identity = (
+            (manual_mention_identity_map or {}).get(str(baseline_mention))
+            if baseline_mention is not None else None
+        )
+        force_quote = quote_index in (manual_force_oracle_quotes or set())
+
+        if force_quote and anchor is not None:
+            selective_mentions[quote_index] = anchor
+            action = "manual_force_oracle_override"
+        elif force_quote and anchor is None:
+            action = "manual_force_without_safe_anchor_kept_baseline"
+        elif (
+            manual_mention_identity is not None
+            and manual_mention_identity == reference_identity
+            and baseline_mention is not None
+        ):
+            action = "preserved_baseline_by_manual_mention_identity"
+        elif (
+            manual_mention_identity is not None
+            and manual_mention_identity != reference_identity
+            and anchor is not None
+        ):
+            selective_mentions[quote_index] = anchor
+            action = "corrected_by_manual_mention_identity"
+        elif mapping["identity"] == reference_identity and baseline_mention is not None:
             action = "preserved_baseline_already_correct"
-            counts[action] += 1
+        elif mapping["identity"] is not None and anchor is not None:
+            # Only override when the baseline cluster positively identifies a
+            # different person. A mixed/unmapped cluster is not proof that this
+            # particular mention is wrong, so preserve it conservatively.
+            selective_mentions[quote_index] = anchor
+            action = "corrected_mapped_wrong_identity"
+        elif baseline_mention is None and anchor is not None:
+            selective_mentions[quote_index] = anchor
+            action = "filled_baseline_abstention"
         elif anchor is None:
             action = "no_safe_anchor_kept_baseline"
-            counts[action] += 1
         else:
-            selective_mentions[quote_index] = anchor
-            if baseline_mention is None:
-                action = "filled_baseline_abstention"
-            elif mapping["status"] == "ambiguous":
-                action = "corrected_ambiguous_baseline_cluster"
-            elif mapping["identity"] is not None:
-                action = "corrected_mapped_wrong_identity"
-            else:
-                action = "corrected_unmapped_baseline_cluster"
-            counts[action] += 1
+            action = "baseline_identity_uncertain_preserved"
+        counts[action] += 1
 
         selective_override = (
             baseline_mention != selective_mentions[quote_index]
@@ -610,6 +635,8 @@ def build_selective_oracle_speaker_map(
             "baseline_cluster_mapping_status": mapping["status"],
             "baseline_cluster_reference_purity": float(mapping["purity"]),
             "baseline_cluster_reference_observations": int(mapping["observation_count"]),
+            "baseline_mention_manual_identity": manual_mention_identity or "",
+            "manual_force_oracle_quote": bool(force_quote),
             "selective_anchor_entity_index": (
                 anchor if selective_override else ""
             ),
@@ -1734,9 +1761,11 @@ def _install_coref_hook(
     reporting_verbs: list[str] | None = None,
     narrator_name: str | None = None,
     case_quote_indices: set[int] | None = None,
-    selective_min_cluster_purity: float = 0.70,
+    selective_min_cluster_purity: float = 0.95,
     selective_min_cluster_observations: int = 2,
     manual_orphan_cluster_links: dict[str, str] | None = None,
+    manual_mention_identity_map: dict[str, str] | None = None,
+    manual_force_oracle_quotes: set[int] | None = None,
 ) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
@@ -1787,6 +1816,8 @@ def _install_coref_hook(
                 min_cluster_purity=selective_min_cluster_purity,
                 min_cluster_observations=selective_min_cluster_observations,
                 manual_cluster_links=manual_orphan_cluster_links,
+                manual_mention_identity_map=manual_mention_identity_map,
+                manual_force_oracle_quotes=manual_force_oracle_quotes,
                 precomputed_oracle_result=(
                     oracle_mentions, alignment, alignment_summary
                 ),
@@ -2290,6 +2321,15 @@ def main() -> int:
             "links, e.g. '574:229' for the Vilyem chain in this baseline run."
         ),
     )
+    parser.add_argument(
+        "--manual-case-adjudications",
+        type=Path,
+        default=None,
+        help=(
+            "Optional JSON with entity_identity_by_index and force_oracle_quote_indices "
+            "for manually adjudicated ambiguous baseline mentions."
+        ),
+    )
     args = parser.parse_args()
 
     threshold_grid = []
@@ -2323,6 +2363,25 @@ def main() -> int:
         )
     except ValueError as exc:
         parser.error(str(exc))
+    manual_mention_identity_map: dict[str, str] = {}
+    manual_force_oracle_quotes: set[int] = set()
+    if args.manual_case_adjudications is not None:
+        adjudication_path = args.manual_case_adjudications.expanduser().resolve()
+        if not adjudication_path.is_file():
+            parser.error(f"Manual adjudication file does not exist: {adjudication_path}")
+        adjudications = json.loads(adjudication_path.read_text(encoding="utf-8"))
+        manual_mention_identity_map = {
+            str(key): str(value)
+            for key, value in adjudications.get("entity_identity_by_index", {}).items()
+        }
+        try:
+            manual_force_oracle_quotes = {
+                int(value) for value in adjudications.get("force_oracle_quote_indices", [])
+            }
+        except (TypeError, ValueError) as exc:
+            parser.error(f"Invalid force_oracle_quote_indices: {exc}")
+        if any(index < 0 for index in manual_force_oracle_quotes):
+            parser.error("Manual forced quote indices must be non-negative")
     if not 0.0 <= args.selective_oracle_min_cluster_purity <= 1.0:
         parser.error("--selective-oracle-min-cluster-purity must be between 0 and 1")
     if args.selective_oracle_min_cluster_observations < 1:
@@ -2385,6 +2444,8 @@ def main() -> int:
         selective_min_cluster_purity=args.selective_oracle_min_cluster_purity,
         selective_min_cluster_observations=args.selective_oracle_min_cluster_observations,
         manual_orphan_cluster_links=manual_orphan_links,
+        manual_mention_identity_map=manual_mention_identity_map,
+        manual_force_oracle_quotes=manual_force_oracle_quotes,
     )
 
     # BookNLP writes diagnostic pickles into ./examples; isolate those files.
@@ -2902,6 +2963,10 @@ def main() -> int:
             "selective_oracle_min_cluster_purity": args.selective_oracle_min_cluster_purity,
             "selective_oracle_min_cluster_observations": args.selective_oracle_min_cluster_observations,
             "manual_orphan_cluster_links": manual_orphan_links,
+            "manual_case_adjudications": (
+                str(args.manual_case_adjudications.expanduser().resolve())
+                if args.manual_case_adjudications else None
+            ),
             "character_identity_experiments": args.character_identity_experiments,
             "character_local_radius": args.character_local_radius,
             "reporting_verbs": reporting_verbs or "package_default",
@@ -2945,6 +3010,8 @@ def main() -> int:
                 if key not in {"clusters", "manual_links", "missing_manual_targets"}
             },
             "manual_links": manual_orphan_links,
+            "manual_mention_identity_map": manual_mention_identity_map,
+            "manual_force_oracle_quotes": sorted(manual_force_oracle_quotes),
             "note": (
                 "This sidecar maps no-PROP_PER clusters to existing PROP_PER "
                 "clusters when identity evidence is unique. Other coherent "
