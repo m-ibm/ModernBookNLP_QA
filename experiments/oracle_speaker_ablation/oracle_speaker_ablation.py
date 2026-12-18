@@ -1334,7 +1334,7 @@ def build_orphan_cluster_reconciliation(
     manual_mention_identity_map: dict[str, str] | None = None,
     speaker_cluster_key: str = "baseline_speaker_cluster",
     min_quote_observations: int = 2,
-    min_quote_purity: float = 0.80,
+    min_quote_purity: float = 0.95,
 ) -> dict[str, Any]:
     """Resolve each PER coref cluster lacking PROP_PER before giving it UNKNOWN_n.
 
