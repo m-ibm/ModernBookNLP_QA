@@ -552,6 +552,48 @@ class OracleSpeakerTests(unittest.TestCase):
         )
 
 
+    def test_manual_mention_identity_splits_contaminated_orphan_cluster(self):
+        entities = [
+            (0, 0, "PROP_PER", "Borlú"),
+            (1, 1, "PROP_PER", "Gadlem"),
+            (2, 2, "NOM_PER", "sir"),
+            (3, 3, "NOM_PER", "sir"),
+            (4, 4, "NOM_PER", "a boy"),
+        ]
+        assignments = [228, 230, 3994, 3994, 583]
+        references = [
+            {
+                "identity": "Inspector Borlú",
+                "speaker": "Inspector Borlú",
+                "expected_speaker": "Inspector Borlú",
+            },
+            {
+                "identity": "Commissar Gadlem",
+                "speaker": "Commissar Gadlem",
+                "expected_speaker": "Commissar Gadlem",
+            },
+        ]
+        report = build_orphan_cluster_reconciliation(
+            entities,
+            assignments,
+            alignment=[],
+            reference_rows=references,
+            manual_mention_identity_map={
+                "2": "Inspector Borlú",
+                "3": "Commissar Gadlem",
+            },
+        )
+        reconciled, report = apply_orphan_cluster_reconciliation(
+            assignments, report
+        )
+        self.assertEqual(reconciled[2], 228)
+        self.assertEqual(reconciled[3], 230)
+        self.assertNotEqual(reconciled[4], reconciled[2])
+        self.assertEqual(
+            len(report["applied_mention_overrides"]), 2
+        )
+        self.assertEqual(assignments, [228, 230, 3994, 3994, 583])
+
     def test_apply_orphan_reconciliation_merges_named_and_assigns_unique_unknown_ids(self):
         baseline = [228, 3929, 229, 574, 583, 584]
         report = {
