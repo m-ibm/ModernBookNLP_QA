@@ -360,15 +360,26 @@ class OracleSpeakerTests(unittest.TestCase):
             (1, 1, "PROP_PER", "Gadlem"),
         ]
         quotes = [(2, 3)]
-        refs = [{
-            "row_no": 2,
-            "start": 20,
-            "end": 40,
-            "identity": "Inspector Borlú",
-            "speaker": "Inspector Borlú",
-            "expected_speaker": "Inspector Borlú",
-            "chapter": "1",
-        }]
+        refs = [
+            {
+                "row_no": 2,
+                "start": 20,
+                "end": 30,
+                "identity": "Inspector Borlú",
+                "speaker": "Inspector Borlú",
+                "expected_speaker": "Inspector Borlú",
+                "chapter": "1",
+            },
+            {
+                "row_no": 3,
+                "start": 100,
+                "end": 110,
+                "identity": "Commissar Gadlem",
+                "speaker": "Commissar Gadlem",
+                "expected_speaker": "Commissar Gadlem",
+                "chapter": "1",
+            },
+        ]
 
         preserved, preserved_rows, preserved_summary = (
             build_selective_oracle_speaker_map(
