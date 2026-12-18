@@ -375,6 +375,9 @@ def build_selective_oracle_speaker_map(
     baseline_assignments: list[Any],
     min_cluster_purity: float = 0.70,
     min_cluster_observations: int = 2,
+    precomputed_oracle_result: tuple[
+        list[int | None], list[dict[str, Any]], dict[str, Any]
+    ] | None = None,
 ) -> tuple[list[int | None], list[dict[str, Any]], dict[str, Any]]:
     """Correct only quote pointers whose baseline COREF identity is not already
     supported as the reference speaker.
@@ -391,9 +394,12 @@ def build_selective_oracle_speaker_map(
     if min_cluster_observations < 1:
         raise ValueError("min_cluster_observations must be at least 1")
 
-    full_oracle_mentions, alignment, full_summary = build_oracle_speaker_map(
-        tokens, entities, quotes, reference_rows, baseline_mentions
-    )
+    if precomputed_oracle_result is None:
+        full_oracle_mentions, alignment, full_summary = build_oracle_speaker_map(
+            tokens, entities, quotes, reference_rows, baseline_mentions
+        )
+    else:
+        full_oracle_mentions, alignment, full_summary = precomputed_oracle_result
     _aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
 
     # A professional role may identify a single character (for example,
@@ -1209,9 +1215,44 @@ def _install_coref_hook(
             copy.deepcopy(raw_genders), oracle_entities, oracle_assignments
         )
 
+        selective_mentions, selective_alignment, selective_summary = (
+            build_selective_oracle_speaker_map(
+                tokens,
+                raw_entities,
+                quotes,
+                reference_rows,
+                baseline_mentions,
+                baseline_assignments,
+                precomputed_oracle_result=(
+                    oracle_mentions, alignment, alignment_summary
+                ),
+            )
+        )
+        selective_entities = copy.deepcopy(raw_entities)
+        selective_refs = copy.deepcopy(raw_refs)
+        selective_genders_input = copy.deepcopy(raw_genders)
+        selective_assignments = original_tag(
+            tokens, selective_entities, selective_refs, selective_genders_input,
+            selective_mentions, quotes
+        )
+        selective_gender_model = GenderEM(
+            tokens=tokens,
+            entities=selective_entities,
+            refs=selective_refs,
+            genders=nlp.gender_cats,
+            hyperparameterFile=nlp.gender_hyperparameterFile,
+        )
+        selective_genders = selective_gender_model.update_gender_from_coref(
+            copy.deepcopy(raw_genders), selective_entities, selective_assignments
+        )
+
         metrics = calculate_metrics(
             raw_entities, quotes, alignment, baseline_mentions, oracle_mentions,
             baseline_assignments, oracle_assignments
+        )
+        selective_metrics = calculate_metrics(
+            raw_entities, quotes, selective_alignment, baseline_mentions,
+            selective_mentions, baseline_assignments, selective_assignments
         )
 
         identity_variant_outputs = {}
@@ -1535,9 +1576,24 @@ def _install_coref_hook(
             "baseline_assignments": list(baseline_assignments),
             "oracle_assignments": list(oracle_assignments),
             "oracle_genders": oracle_genders,
+            "selective_mentions": selective_mentions,
+            "selective_assignments": list(selective_assignments),
+            "selective_genders": selective_genders,
+            "selective_alignment": selective_alignment,
+            "selective_summary": selective_summary,
+            "selective_metrics": selective_metrics,
             "alignment": alignment,
             "alignment_summary": alignment_summary,
             "metrics": metrics,
+            "case_candidate_score_audit": list(
+                getattr(nlp.quote_attrib, "last_candidate_score_audit", []) or []
+            ),
+            "case_candidate_embedding_audit": list(
+                getattr(nlp.quote_attrib, "last_candidate_embedding_audit", []) or []
+            ),
+            "case_audit_quote_indices": sorted(
+                getattr(nlp.quote_attrib, "candidate_audit_quote_indices", set()) or []
+            ),
             "threshold_grid": threshold_grid_rows,
             "character_identity_variants": identity_variant_outputs,
             "character_identity_registry": identity_registry_audit,
