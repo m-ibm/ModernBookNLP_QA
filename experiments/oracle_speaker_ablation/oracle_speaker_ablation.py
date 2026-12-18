@@ -1599,6 +1599,8 @@ def write_case_candidate_audit(
     baseline_assignments: list[Any],
     selective_mentions: list[int | None],
     selective_assignments: list[Any],
+    manual_mention_identity_map: dict[str, str] | None = None,
+    manual_cluster_links: dict[str, str] | None = None,
 ) -> int:
     """Write every ModernQA candidate/logit and all available context tokens for selected cases."""
     alignment_by_quote = {
@@ -1688,6 +1690,18 @@ def write_case_candidate_audit(
                         selective_assignments[entity_index]
                         if entity_index < len(selective_assignments) else None
                     ),
+                    "manual_reference_identity": (
+                        (manual_mention_identity_map or {}).get(str(entity_index), "")
+                    ),
+                    "manual_orphan_target_coref": (
+                        (manual_cluster_links or {}).get(
+                            str(
+                                baseline_assignments[entity_index]
+                                if entity_index < len(baseline_assignments) else ""
+                            ),
+                            "",
+                        )
+                    ),
                 })
             candidates.sort(
                 key=lambda item: (
@@ -1751,6 +1765,12 @@ def write_case_candidate_audit(
                     )
                 ),
                 "reference_alignment": alignment_row,
+                "manual_case_adjudication": {
+                    "entity_identity_by_index": manual_mention_identity_map or {},
+                    "force_oracle_quote": quote_index in set(
+                        getattr(write_case_candidate_audit, "_manual_force_quotes", set())
+                    ),
+                },
                 "candidates": candidates,
             }
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -1775,6 +1795,8 @@ def write_case_replay_bundle(
     selective_assignments: list[Any],
     projection_state: dict[str, Any],
     ranking_mode: str,
+    manual_mention_identity_map: dict[str, str] | None = None,
+    manual_cluster_links: dict[str, str] | None = None,
 ) -> None:
     """Persist CPU-only representations and the trained ranking head for deterministic replays."""
     import torch
@@ -1818,6 +1840,14 @@ def write_case_replay_bundle(
         "selective_mentions": list(selective_mentions),
         "selective_assignments": list(selective_assignments),
         "ranking_mode": ranking_mode,
+        "manual_mention_identity_map": {
+            str(key): str(value)
+            for key, value in (manual_mention_identity_map or {}).items()
+        },
+        "manual_cluster_links": {
+            str(key): str(value)
+            for key, value in (manual_cluster_links or {}).items()
+        },
         "candidate_score_audit": selected_scores,
         "candidate_embedding_audit": selected_embeddings,
         "projection_state_dict": {
@@ -2723,6 +2753,12 @@ def main() -> int:
             captured["baseline_assignments"],
             selective_mentions,
             selective_assignments,
+            manual_mention_identity_map=manual_mention_identity_map,
+            manual_cluster_links=manual_orphan_links,
+        )
+        # Include forced per-quote adjudications in the human-readable audit.
+        case_audit_outputs["manual_force_oracle_quote_indices"] = sorted(
+            manual_force_oracle_quotes
         )
         replay_path = output_dir / f"{args.book_id}.case_replay.pt"
         write_case_replay_bundle(
@@ -2741,6 +2777,8 @@ def main() -> int:
             selective_assignments=selective_assignments,
             projection_state=nlp.quote_attrib.model.proj.state_dict(),
             ranking_mode=args.speaker_ranking_mode,
+            manual_mention_identity_map=manual_mention_identity_map,
+            manual_cluster_links=manual_orphan_links,
         )
         case_audit_outputs = {
             "requested_quote_indices": sorted(case_quote_indices),
