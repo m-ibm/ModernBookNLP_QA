@@ -1168,6 +1168,257 @@ def write_no_anchor_quote_audit(
     return len(unresolved), len(audit_rows)
 
 
+def parse_manual_cluster_links(value: str) -> dict[str, str]:
+    """Parse manually reviewed baseline_coref_id:named_coref_id pairs."""
+    links: dict[str, str] = {}
+    for item in str(value or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        parts = item.split(":", 1)
+        if len(parts) != 2 or not all(part.strip() for part in parts):
+            raise ValueError(
+                f"Invalid manual cluster link {item!r}; expected orphan_id:named_id"
+            )
+        orphan, named = (part.strip() for part in parts)
+        if orphan == named:
+            raise ValueError("Manual orphan links must connect distinct clusters")
+        links[orphan] = named
+    return links
+
+
+def build_orphan_cluster_reconciliation(
+    entities: list[tuple[Any, ...]],
+    baseline_assignments: list[Any],
+    alignment: list[dict[str, Any]],
+    reference_rows: list[dict[str, Any]],
+    manual_links: dict[str, str] | None = None,
+    min_quote_observations: int = 2,
+    min_quote_purity: float = 0.80,
+) -> dict[str, Any]:
+    """Resolve each PER coref cluster lacking PROP_PER before giving it UNKNOWN_n.
+
+    The report is deliberately a sidecar identity mapping; it does not rewrite
+    BookNLP coreference IDs. Strong automatic links require a unique mention
+    alias or repeated, high-purity reference-linked speaker evidence. A manually
+    reviewed orphan->named cluster map can supply a link where the current
+    model's coreference chain is fragmented (e.g. the Vilyem/your chain).
+    """
+    if len(entities) != len(baseline_assignments):
+        raise ValueError("entities and baseline assignments must have equal length")
+    if min_quote_observations < 1:
+        raise ValueError("min_quote_observations must be at least 1")
+    if not 0.0 <= min_quote_purity <= 1.0:
+        raise ValueError("min_quote_purity must be between 0 and 1")
+    manual_links = dict(manual_links or {})
+    _aliases_by_identity, alias_to_identities = build_identity_aliases(reference_rows)
+
+    # A title-only alias is usable only when it names one character in the book.
+    safe_roles = {
+        "inspector", "detective", "senior", "chief", "commissar", "sergeant",
+        "officer", "captain", "lieutenant", "major", "colonel", "constable",
+        "marshal", "minister", "president", "judge",
+    }
+    role_targets: dict[str, set[str]] = collections.defaultdict(set)
+    by_identity: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for row in reference_rows:
+        by_identity[str(row["identity"])].append(row)
+    for identity, rows in by_identity.items():
+        for row in rows:
+            for label in (identity, row.get("speaker"), row.get("expected_speaker")):
+                prefix = []
+                for word in word_tokens(label):
+                    if word not in safe_roles:
+                        break
+                    prefix.append(word)
+                    role_targets["".join(prefix)].add(identity)
+    for role, identities in role_targets.items():
+        if len(identities) == 1:
+            alias_to_identities[role].update(identities)
+
+    members_by_cluster: dict[str, list[int]] = collections.defaultdict(list)
+    prop_clusters: set[str] = set()
+    prop_cluster_identity: dict[str, set[str]] = collections.defaultdict(set)
+    for mention_index, entity in enumerate(entities):
+        _start, _end, prop, ner_type, text = entity_fields(entity)
+        if ner_type != "PER":
+            continue
+        cluster_value = baseline_assignments[mention_index]
+        if cluster_value is None or cluster_value == -1:
+            continue
+        cluster = str(cluster_value)
+        members_by_cluster[cluster].append(mention_index)
+        if prop == "PROP":
+            prop_clusters.add(cluster)
+            for alias in entity_alias_keys(text):
+                prop_cluster_identity[cluster].update(
+                    alias_to_identities.get(alias, set())
+                )
+
+    identity_to_named_clusters: dict[str, set[str]] = collections.defaultdict(set)
+    for cluster, identities in prop_cluster_identity.items():
+        for identity in identities:
+            identity_to_named_clusters[identity].add(cluster)
+
+    quote_history: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for row in alignment:
+        if row.get("reference_overlap_status") != "aligned":
+            continue
+        quote_index = int(row["quote_index"])
+        # A quote-speaker alignment only counts when its baseline pointer is
+        # already inside this cluster; this remains an oracle diagnostic signal.
+        if quote_index >= len(alignment):
+            continue
+        cluster = row.get("baseline_speaker_cluster")
+        if cluster not in (None, ""):
+            quote_history[str(cluster)][str(row["reference_identity"])] += 1
+
+    ordered_orphans = sorted(
+        (
+            cluster for cluster in members_by_cluster
+            if cluster not in prop_clusters
+        ),
+        key=lambda cluster: min(members_by_cluster[cluster]),
+    )
+    rows = []
+    next_unknown = 1
+    next_ambiguous = 1
+    missing_manual_targets = []
+    for cluster in ordered_orphans:
+        member_indices = members_by_cluster[cluster]
+        alias_identities: set[str] = set()
+        phrases = []
+        for mention_index in member_indices:
+            _start, _end, prop, ner_type, phrase = entity_fields(
+                entities[mention_index]
+            )
+            if prop == "PRON":
+                continue
+            phrases.append(phrase)
+            for alias in entity_alias_keys(phrase):
+                alias_identities.update(alias_to_identities.get(alias, set()))
+
+        observations = quote_history.get(cluster, collections.Counter())
+        observation_total = sum(observations.values())
+        history_identities = set(observations)
+        suggested_identity = None
+        target_cluster = None
+        link_method = None
+        status = None
+
+        manual_target = manual_links.get(cluster)
+        if manual_target is not None:
+            if manual_target in prop_clusters:
+                target_cluster = manual_target
+                link_method = "manual_reviewed_orphan_to_PROP_PER_cluster"
+                status = "linked"
+            else:
+                missing_manual_targets.append({
+                    "orphan_coref_id": cluster,
+                    "requested_named_coref_id": manual_target,
+                    "reason": "target_cluster_has_no_PROP_PER_member",
+                })
+
+        if status is None and len(alias_identities) == 1:
+            suggested_identity = next(iter(alias_identities))
+            targets = identity_to_named_clusters.get(suggested_identity, set())
+            if len(targets) == 1:
+                target_cluster = next(iter(targets))
+                link_method = "unique_member_name_or_role_alias"
+                status = "linked"
+            elif len(targets) > 1:
+                status = "ambiguous_named_target_clusters"
+
+        if status is None and not alias_identities and observation_total:
+            ordered = observations.most_common()
+            top_identity, top_count = ordered[0]
+            tied = len(ordered) > 1 and ordered[1][1] == top_count
+            purity = top_count / observation_total
+            if (
+                not tied
+                and observation_total >= min_quote_observations
+                and purity >= min_quote_purity
+            ):
+                targets = identity_to_named_clusters.get(top_identity, set())
+                if len(targets) == 1:
+                    suggested_identity = top_identity
+                    target_cluster = next(iter(targets))
+                    link_method = "repeated_reference_linked_speaker_history"
+                    status = "linked"
+                elif len(targets) > 1:
+                    status = "ambiguous_named_target_clusters"
+            elif len(history_identities) > 1 or tied:
+                status = "ambiguous_mixed_speaker_history"
+            else:
+                suggested_identity = top_identity
+                status = "unconfirmed_single_or_low_purity_speaker_history"
+
+        if status is None and alias_identities:
+            status = (
+                "ambiguous_member_aliases"
+                if len(alias_identities) > 1 else "named_identity_without_PROP_cluster"
+            )
+
+        if status == "linked":
+            assigned_identity = f"coref:{target_cluster}"
+        elif status and status.startswith("ambiguous_"):
+            assigned_identity = f"AMBIGUOUS_{next_ambiguous}"
+            next_ambiguous += 1
+        else:
+            # Every unresolved orphan receives its own UNKNOWN label; there is
+            # deliberately no shared catch-all unknown character.
+            assigned_identity = f"UNKNOWN_{next_unknown}"
+            next_unknown += 1
+
+        rows.append({
+            "orphan_coref_id": cluster,
+            "assigned_identity": assigned_identity,
+            "status": status or "unresolved_no_named_link",
+            "link_method": link_method or "",
+            "target_named_coref_id": target_cluster or "",
+            "suggested_reference_identity": suggested_identity or (
+                next(iter(alias_identities))
+                if len(alias_identities) == 1 else ""
+            ),
+            "member_count": len(member_indices),
+            "member_mention_indices": member_indices,
+            "member_phrases": sorted(set(str(value) for value in phrases)),
+            "reference_speaker_observation_count": observation_total,
+            "reference_speaker_observations": dict(observations),
+            "manual_link_requested": manual_target or "",
+        })
+
+    return {
+        "methodology": (
+            "This is a sidecar identity reconciliation audit. First, every "
+            "baseline PER cluster containing no PROP_PER is checked for a unique "
+            "member name/role alias to an existing PROP_PER identity; repeated "
+            "reference-linked speaker history is a secondary oracle-only link "
+            "signal; explicit manual links are supported for reviewed fragments. "
+            "Only after no unique named cluster can be linked is a distinct "
+            "UNKNOWN_n assigned. Mixed or conflicted clusters are marked "
+            "AMBIGUOUS_n rather than falsely treated as one unknown character. "
+            "The source BookNLP COREF IDs are not modified."
+        ),
+        "prop_per_cluster_count": len(prop_clusters),
+        "orphan_cluster_count": len(ordered_orphans),
+        "linked_orphan_cluster_count": sum(
+            row["status"] == "linked" for row in rows
+        ),
+        "unknown_identity_count": sum(
+            row["assigned_identity"].startswith("UNKNOWN_") for row in rows
+        ),
+        "ambiguous_cluster_count": sum(
+            row["assigned_identity"].startswith("AMBIGUOUS_") for row in rows
+        ),
+        "manual_links": manual_links,
+        "missing_manual_targets": missing_manual_targets,
+        "min_quote_observations": min_quote_observations,
+        "min_quote_purity": min_quote_purity,
+        "clusters": rows,
+    }
+
+
 DEFAULT_CASE_QUOTES = (
     "1,3,7,9,11,13,23,27,54,79,80,81,82,83,84,95,96,1000"
 )
