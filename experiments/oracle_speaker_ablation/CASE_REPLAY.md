@@ -34,6 +34,7 @@ Files:
 
 - `Book.selective_oracle.entities`, `.quotes`, `.book`
 - `selective_oracle_speaker_alignment.csv`
+- `Book.reconciled_orphan.entities`, `.quotes`, `.book` (orphan-linking output)
 - `oracle_speaker_summary.json` and `oracle_speaker_report.md` contain the
   separate selective metrics, override counts and preservation counts.
 
@@ -65,11 +66,18 @@ The resolution order is:
    a name known from a nominal mention without a proper-name cluster is
    `named:<reference identity>`.
 
-This is a sidecar mapping for identity reconciliation. It does not mutate the
-numeric COREF IDs in the baseline BookNLP files. A manual mapping is recorded
-with its source and target IDs so it is reviewable. The `574:229` example is
-specific to the uploaded baseline run; check the cluster IDs before reusing it
-after any model or preprocessing change.
+The report is also applied to a **separate** reconciled output variant:
+`Book.reconciled_orphan.entities`, `.quotes`, and `.book`. A linked orphan
+cluster receives its named target's numeric COREF ID; each non-linked orphan
+receives its own fresh numeric COREF ID. The sidecar records the identity label
+for every changed cluster, including separate `UNKNOWN_n` values. Original
+baseline, full-oracle and selective-oracle outputs are left untouched. This
+makes it possible to compare how linking a fragmented nominal/pronoun chain
+changes quote-to-character assignments downstream.
+
+A manual mapping is recorded with its source and target IDs so it is reviewable.
+The `574:229` example is specific to the uploaded baseline run; check the
+cluster IDs before reusing it after any model or preprocessing change.
 
 ## 3. Per-case forensic capture
 
