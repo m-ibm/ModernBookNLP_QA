@@ -416,6 +416,47 @@ class OracleSpeakerTests(unittest.TestCase):
             corrected_summary["selective_oracle_overrides"], 1
         )
 
+    def test_manual_orphan_link_preserves_correct_speaker_pointer(self):
+        tokens = [
+            SimpleNamespace(
+                token_id=i,
+                startByte=i * 10,
+                endByte=i * 10 + 5,
+                inQuote=(i in {1, 2}),
+            )
+            for i in range(4)
+        ]
+        entities = [
+            (0, 0, "PRON_PER", "your"),
+            (3, 3, "PROP_PER", "Vilyem Barichi"),
+        ]
+        quotes = [(1, 2)]
+        refs = [{
+            "row_no": 2,
+            "start": 10,
+            "end": 25,
+            "identity": "Vilyem Barichi",
+            "speaker": "Vilyem Barichi",
+            "expected_speaker": "Vilyem Barichi",
+            "chapter": "1",
+        }]
+        mentions, rows, summary = build_selective_oracle_speaker_map(
+            tokens,
+            entities,
+            quotes,
+            refs,
+            baseline_mentions=[0],
+            baseline_assignments=[574, 229],
+            manual_cluster_links={"574": "229"},
+        )
+        self.assertEqual(mentions, [0])
+        self.assertFalse(rows[0]["selective_oracle_override"])
+        self.assertEqual(
+            rows[0]["baseline_cluster_mapping_source"],
+            "manual_reviewed_orphan_to_PROP_PER_cluster",
+        )
+        self.assertEqual(summary["selective_oracle_overrides"], 0)
+
     def test_selective_oracle_does_not_claim_generic_sir_is_named_identity(self):
         tokens = [
             SimpleNamespace(
