@@ -1331,6 +1331,7 @@ def build_orphan_cluster_reconciliation(
     reference_rows: list[dict[str, Any]],
     manual_links: dict[str, str] | None = None,
     manual_mention_identity_map: dict[str, str] | None = None,
+    speaker_cluster_key: str = "baseline_speaker_cluster",
     min_quote_observations: int = 2,
     min_quote_purity: float = 0.80,
 ) -> dict[str, Any]:
@@ -1404,7 +1405,7 @@ def build_orphan_cluster_reconciliation(
             continue
         # A quote-speaker alignment only counts when its baseline pointer is
         # already inside this cluster; this remains an oracle diagnostic signal.
-        cluster = row.get("baseline_speaker_cluster")
+        cluster = row.get(speaker_cluster_key)
         if cluster not in (None, ""):
             quote_history[str(cluster)][str(row["reference_identity"])] += 1
 
@@ -2039,6 +2040,11 @@ def _install_coref_hook(
             tokens, selective_entities, selective_refs, selective_genders_input,
             selective_mentions, quotes
         )
+        for alignment_row in selective_alignment:
+            quote_index = int(alignment_row["quote_index"])
+            alignment_row["selective_speaker_cluster"] = _speaker_for_quote(
+                quote_index, selective_mentions, selective_assignments
+            )
         selective_gender_model = GenderEM(
             tokens=tokens,
             entities=selective_entities,
