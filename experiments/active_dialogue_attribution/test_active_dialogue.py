@@ -305,5 +305,60 @@ class BookDirectoryLoadingTests(unittest.TestCase):
             self.assertTrue(all(t["inQuote"] for t in tokens))
 
 
+    def test_ascii_quote_tokens_are_preserved_as_tsv_fields(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            book_dir = Path(temp_dir)
+            token_rows = [
+                {
+                    "token_ID_within_document": "0", "word": '"',
+                    "lemma": '"', "POS_tag": "PUNCT",
+                    "dependency_relation": "ROOT", "syntactic_head_ID": "0",
+                    "sentence_ID": "0", "paragraph_ID": "0",
+                    "byte_onset": "0", "byte_offset": "1",
+                },
+                {
+                    "token_ID_within_document": "1", "word": "Hello",
+                    "lemma": "hello", "POS_tag": "INTJ",
+                    "dependency_relation": "ROOT", "syntactic_head_ID": "1",
+                    "sentence_ID": "0", "paragraph_ID": "0",
+                    "byte_onset": "1", "byte_offset": "6",
+                },
+                {
+                    "token_ID_within_document": "2", "word": '"',
+                    "lemma": '"', "POS_tag": "PUNCT",
+                    "dependency_relation": "ROOT", "syntactic_head_ID": "2",
+                    "sentence_ID": "0", "paragraph_ID": "0",
+                    "byte_onset": "6", "byte_offset": "7",
+                },
+            ]
+            entity_rows = [{
+                "start_token": "1", "end_token": "1",
+                "prop": "PROP", "cat": "PER", "text": "Corwi", "COREF": "7",
+            }]
+            quote_rows = [{
+                "quote_start": "0", "quote_end": "2",
+                "quote": '"Hello"', "mention_start": "1",
+                "mention_end": "1", "mention_phrase": "Corwi", "char_id": "7",
+            }]
+
+            for filename, rows in (
+                ("Book.tokens", token_rows),
+                ("Book.entities", entity_rows),
+                ("Book.quotes", quote_rows),
+            ):
+                with (book_dir / filename).open("w", encoding="utf-8", newline="") as fh:
+                    writer = csv.DictWriter(
+                        fh, fieldnames=list(rows[0]), delimiter="\t",
+                        lineterminator="\n", quoting=csv.QUOTE_NONE,
+                    )
+                    writer.writeheader()
+                    writer.writerows(rows)
+
+            tokens, _objects, _entities, _tuples, quotes = load_book_dir(book_dir)
+            self.assertEqual([t["token_id"] for t in tokens], [0, 1, 2])
+            self.assertEqual([t["text"] for t in tokens], ['"', "Hello", '"'])
+            self.assertEqual((quotes[0]["start"], quotes[0]["end"]), (0, 2))
+
+
 if __name__ == "__main__":
     unittest.main()
