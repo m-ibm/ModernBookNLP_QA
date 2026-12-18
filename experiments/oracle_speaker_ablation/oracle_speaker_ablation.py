@@ -1412,10 +1412,11 @@ def build_orphan_cluster_reconciliation(
         elif status == "named_identity_without_PROP_cluster" and len(alias_identities) == 1:
             assigned_identity = f"named:{next(iter(alias_identities))}"
         elif status == "unconfirmed_single_or_low_purity_speaker_history":
-            # A named target may exist, but one weak quote association is not
-            # enough to merge identities. Keep it unresolved for adjudication.
-            assigned_identity = f"UNRESOLVED_{next_unresolved}"
-            next_unresolved += 1
+            # A weak quote-history hint is not enough to merge the orphan with
+            # a named cluster. Retain a distinct UNKNOWN identity and preserve
+            # the suggestion only as audit metadata.
+            assigned_identity = f"UNKNOWN_{next_unknown}"
+            next_unknown += 1
         else:
             # Each genuinely unlinked orphan gets its own UNKNOWN label; there
             # is deliberately no shared catch-all unknown character.
@@ -1461,7 +1462,8 @@ def build_orphan_cluster_reconciliation(
             row["assigned_identity"].startswith("UNKNOWN_") for row in rows
         ),
         "unresolved_named_candidate_count": sum(
-            row["assigned_identity"].startswith("UNRESOLVED_") for row in rows
+            row["status"] == "unconfirmed_single_or_low_purity_speaker_history"
+            for row in rows
         ),
         "known_name_without_prop_anchor_count": sum(
             row["assigned_identity"].startswith("named:") for row in rows
@@ -3031,12 +3033,13 @@ def main() -> int:
                 "selective_oracle_speaker_alignment.csv",
             ],
             "interpretation": (
-                "Preserves a baseline speaker pointer when its baseline COREF "
-                "cluster maps uniquely to the quote's reference speaker by an "
-                "unambiguous member name/unique professional role or by the "
-                "configured reference-informed quote-history purity rule. "
-                "Otherwise it uses the safe full-oracle anchor when available. "
-                "This is a selective, reference-informed diagnostic, not an "
+                "Preserves baseline pointers unless their selected mention or "
+                "cluster is positively mapped to a different reference identity, "
+                "the pointer is missing, or a quote is manually adjudicated for "
+                "correction. Manually adjudicated mention identities allow the "
+                "same ambiguous surface mention to be preserved in one quote "
+                "and corrected in another. Ambiguous/unmapped clusters are "
+                "preserved. This is a reference-informed diagnostic, not an "
                 "inference-time speaker mapping rule."
             ),
         },
