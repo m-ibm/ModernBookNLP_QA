@@ -1168,6 +1168,283 @@ def write_no_anchor_quote_audit(
     return len(unresolved), len(audit_rows)
 
 
+DEFAULT_CASE_QUOTES = (
+    "1,3,7,9,11,13,23,27,54,79,80,81,82,83,84,95,96,1000"
+)
+
+
+def parse_quote_indices(value: str) -> set[int]:
+    """Parse comma-separated zero-based quote indices; an empty value disables cases."""
+    indices: set[int] = set()
+    for item in str(value or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            index = int(item)
+        except ValueError as exc:
+            raise ValueError(f"Invalid quote index {item!r}") from exc
+        if index < 0:
+            raise ValueError("Quote indices must be non-negative")
+        indices.add(index)
+    return indices
+
+
+def _token_audit_dict(token: Any) -> dict[str, Any]:
+    return {
+        "token_id": int(getattr(token, "token_id", -1)),
+        "text": str(getattr(token, "text", "")),
+        "lemma": str(getattr(token, "lemma", "")),
+        "pos": str(getattr(token, "pos", "")),
+        "fine_pos": str(getattr(token, "fine_pos", "")),
+        "deprel": str(getattr(token, "deprel", "")),
+        "dephead": int(getattr(token, "dephead", -1)),
+        "sentence_id": int(getattr(token, "sentence_id", -1)),
+        "paragraph_id": int(getattr(token, "paragraph_id", -1)),
+        "in_quote": bool(getattr(token, "inQuote", False)),
+    }
+
+
+def write_case_candidate_audit(
+    path: Path,
+    score_audit: list[dict[str, Any]],
+    entities: list[tuple[Any, ...]],
+    quotes: list[tuple[int, int]],
+    tokens: list[Any],
+    alignment: list[dict[str, Any]],
+    baseline_mentions: list[int | None],
+    baseline_assignments: list[Any],
+    selective_mentions: list[int | None],
+    selective_assignments: list[Any],
+) -> int:
+    """Write every ModernQA candidate/logit and all available context tokens for selected cases."""
+    alignment_by_quote = {
+        int(row["quote_index"]): row for row in alignment
+    }
+    rows_written = 0
+    with path.open("w", encoding="utf-8") as out:
+        for record in sorted(
+            score_audit,
+            key=lambda item: (
+                int(item.get("quote_index", -1)),
+                int(item.get("context_graph_index", -1)),
+            ),
+        ):
+            quote_index = int(record["quote_index"])
+            if not 0 <= quote_index < len(quotes):
+                continue
+            q_start, q_end = map(int, quotes[quote_index])
+            quote_text = " ".join(
+                str(getattr(token, "text", ""))
+                for token in tokens[q_start:q_end + 1]
+            )
+            context_start = record.get("context_start_token")
+            context_end = record.get("context_end_token")
+            if context_start is None or context_end is None:
+                candidate_spans = [
+                    entity_fields(entities[int(index)])[:2]
+                    for index in record.get("candidate_entity_indices", [])
+                    if index is not None and 0 <= int(index) < len(entities)
+                ]
+                all_starts = [q_start] + [span[0] for span in candidate_spans]
+                all_ends = [q_end] + [span[1] for span in candidate_spans]
+                context_start = min(all_starts)
+                context_end = max(all_ends)
+            context_start = max(0, int(context_start))
+            context_end = min(len(tokens) - 1, int(context_end))
+            context_tokens = [
+                _token_audit_dict(token)
+                for token in tokens[context_start:context_end + 1]
+            ]
+
+            candidate_indices = record.get("candidate_entity_indices", [])
+            model_logits = record.get("model_candidate_logits", [])
+            ranked_logits = record.get("candidate_logits", [])
+            features = record.get("candidate_features", [])
+            candidates = []
+            for local_index, entity_index in enumerate(candidate_indices):
+                if entity_index is None or not 0 <= int(entity_index) < len(entities):
+                    continue
+                entity_index = int(entity_index)
+                start, end, prop, ner_type, phrase = entity_fields(
+                    entities[entity_index]
+                )
+                feature = (
+                    dict(features[local_index])
+                    if local_index < len(features) else {}
+                )
+                candidates.append({
+                    "entity_index": entity_index,
+                    "start_token": start,
+                    "end_token": end,
+                    "prop": prop,
+                    "category": ner_type,
+                    "text": phrase,
+                    "distance_from_quote_end": (
+                        start - q_end if start > q_end
+                        else end - q_start if end < q_start
+                        else 0
+                    ),
+                    "is_inside_quote": bool(
+                        start <= q_end and end >= q_start
+                    ),
+                    "model_logit": (
+                        float(model_logits[local_index])
+                        if local_index < len(model_logits) else None
+                    ),
+                    "ranked_logit": (
+                        float(ranked_logits[local_index])
+                        if local_index < len(ranked_logits) else None
+                    ),
+                    "context_features": feature,
+                    "baseline_coref": (
+                        baseline_assignments[entity_index]
+                        if entity_index < len(baseline_assignments) else None
+                    ),
+                    "selective_coref": (
+                        selective_assignments[entity_index]
+                        if entity_index < len(selective_assignments) else None
+                    ),
+                })
+            candidates.sort(
+                key=lambda item: (
+                    item["ranked_logit"] is not None,
+                    item["ranked_logit"] if item["ranked_logit"] is not None else -1e30,
+                ),
+                reverse=True,
+            )
+            for rank, candidate in enumerate(candidates, start=1):
+                candidate["rank_by_record_logit"] = rank
+
+            alignment_row = alignment_by_quote.get(quote_index, {})
+            baseline_mention = (
+                baseline_mentions[quote_index]
+                if quote_index < len(baseline_mentions) else None
+            )
+            selective_mention = (
+                selective_mentions[quote_index]
+                if quote_index < len(selective_mentions) else None
+            )
+
+            row = {
+                "schema_version": 1,
+                "quote_index": quote_index,
+                "quote_start_token": q_start,
+                "quote_end_token": q_end,
+                "quote_text": quote_text,
+                "context_graph_index": int(record["context_graph_index"]),
+                "context_node_id": record.get("context_node_id"),
+                "context_start_token": context_start,
+                "context_end_token": context_end,
+                "context_tokens": context_tokens,
+                "context_text": " ".join(
+                    item["text"] for item in context_tokens
+                ),
+                "candidate_count": len(candidate_indices),
+                "ranking_mode": (
+                    candidates[0]["context_features"].get("ranking_mode")
+                    if candidates else "model"
+                ),
+                "baseline_selected_entity_index": baseline_mention,
+                "baseline_selected_entity": (
+                    entity_fields(entities[int(baseline_mention)])[4]
+                    if baseline_mention is not None
+                    and 0 <= int(baseline_mention) < len(entities) else None
+                ),
+                "baseline_selected_coref": (
+                    _speaker_for_quote(
+                        quote_index, baseline_mentions, baseline_assignments
+                    )
+                ),
+                "selective_oracle_entity_index": selective_mention,
+                "selective_oracle_entity": (
+                    entity_fields(entities[int(selective_mention)])[4]
+                    if selective_mention is not None
+                    and 0 <= int(selective_mention) < len(entities) else None
+                ),
+                "selective_oracle_coref": (
+                    _speaker_for_quote(
+                        quote_index, selective_mentions, selective_assignments
+                    )
+                ),
+                "reference_alignment": alignment_row,
+                "candidates": candidates,
+            }
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            rows_written += 1
+    return rows_written
+
+
+def write_case_replay_bundle(
+    path: Path,
+    *,
+    case_quote_indices: set[int],
+    score_audit: list[dict[str, Any]],
+    embedding_audit: list[dict[str, Any]],
+    entities: list[tuple[Any, ...]],
+    quotes: list[tuple[int, int]],
+    tokens: list[Any],
+    reference_rows: list[dict[str, Any]],
+    alignment: list[dict[str, Any]],
+    baseline_mentions: list[int | None],
+    baseline_assignments: list[Any],
+    selective_mentions: list[int | None],
+    selective_assignments: list[Any],
+    projection_state: dict[str, Any],
+    ranking_mode: str,
+) -> None:
+    """Persist CPU-only representations and the trained ranking head for deterministic replays."""
+    import torch
+
+    selected_scores = [
+        dict(row) for row in score_audit
+        if int(row.get("quote_index", -1)) in case_quote_indices
+    ]
+    selected_embeddings = []
+    for record in embedding_audit:
+        quote_ids = list(record.get("quote_indices", []))
+        if not any(index in case_quote_indices for index in quote_ids):
+            continue
+        positions = [
+            position for position, quote_id in enumerate(quote_ids)
+            if quote_id in case_quote_indices
+        ]
+        clone = dict(record)
+        clone["quote_indices"] = [quote_ids[position] for position in positions]
+        quote_embeddings = record["quote_embeddings"]
+        clone["quote_embeddings"] = quote_embeddings[positions].detach().cpu()
+        clone["mention_embeddings"] = record["mention_embeddings"].detach().cpu()
+        selected_embeddings.append(clone)
+
+    payload = {
+        "schema_version": 1,
+        "description": (
+            "Per-case ModernQA quote/mention contextual representations, all "
+            "candidate logits/features, context spans, and trained projection head. "
+            "Replay changes candidate eligibility and recomputes the scoring head; "
+            "it does not rerun the ModernBERT encoder."
+        ),
+        "case_quote_indices": sorted(case_quote_indices),
+        "entities": [list(entity) for entity in entities],
+        "quotes": [list(quote) for quote in quotes],
+        "tokens": [_token_audit_dict(token) for token in tokens],
+        "reference_rows": reference_rows,
+        "alignment": alignment,
+        "baseline_mentions": list(baseline_mentions),
+        "baseline_assignments": list(baseline_assignments),
+        "selective_mentions": list(selective_mentions),
+        "selective_assignments": list(selective_assignments),
+        "ranking_mode": ranking_mode,
+        "candidate_score_audit": selected_scores,
+        "candidate_embedding_audit": selected_embeddings,
+        "projection_state_dict": {
+            key: value.detach().cpu()
+            for key, value in projection_state.items()
+        },
+    }
+    torch.save(payload, path)
+
+
 def _install_coref_hook(
     nlp: Any,
     reference_csv: Path,
@@ -1176,6 +1453,9 @@ def _install_coref_hook(
     character_local_radius: int = 200,
     reporting_verbs: list[str] | None = None,
     narrator_name: str | None = None,
+    case_quote_indices: set[int] | None = None,
+    selective_min_cluster_purity: float = 0.70,
+    selective_min_cluster_observations: int = 2,
 ) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
@@ -1223,6 +1503,8 @@ def _install_coref_hook(
                 reference_rows,
                 baseline_mentions,
                 baseline_assignments,
+                min_cluster_purity=selective_min_cluster_purity,
+                min_cluster_observations=selective_min_cluster_observations,
                 precomputed_oracle_result=(
                     oracle_mentions, alignment, alignment_summary
                 ),
@@ -1585,15 +1867,24 @@ def _install_coref_hook(
             "alignment": alignment,
             "alignment_summary": alignment_summary,
             "metrics": metrics,
-            "case_candidate_score_audit": list(
-                getattr(nlp.quote_attrib, "last_candidate_score_audit", []) or []
-            ),
-            "case_candidate_embedding_audit": list(
-                getattr(nlp.quote_attrib, "last_candidate_embedding_audit", []) or []
-            ),
-            "case_audit_quote_indices": sorted(
-                getattr(nlp.quote_attrib, "candidate_audit_quote_indices", set()) or []
-            ),
+            "case_candidate_score_audit": [
+                dict(row) for row in (
+                    getattr(nlp.quote_attrib, "last_candidate_score_audit", []) or []
+                )
+                if case_quote_indices is None
+                or int(row.get("quote_index", -1)) in case_quote_indices
+            ],
+            "case_candidate_embedding_audit": [
+                dict(record) for record in (
+                    getattr(nlp.quote_attrib, "last_candidate_embedding_audit", []) or []
+                )
+                if case_quote_indices is None
+                or any(
+                    index in case_quote_indices
+                    for index in record.get("quote_indices", [])
+                )
+            ],
+            "case_audit_quote_indices": sorted(case_quote_indices or []),
             "threshold_grid": threshold_grid_rows,
             "character_identity_variants": identity_variant_outputs,
             "character_identity_registry": identity_registry_audit,
@@ -1689,6 +1980,26 @@ def main() -> int:
             "the package's default speech-verb inventory."
         ),
     )
+    parser.add_argument(
+        "--case-quotes",
+        default=DEFAULT_CASE_QUOTES,
+        help=(
+            "Comma-separated zero-based quote indices for complete forensic "
+            "candidate/embedding capture and model replay. Empty disables case capture."
+        ),
+    )
+    parser.add_argument(
+        "--selective-oracle-min-cluster-purity",
+        type=float,
+        default=0.70,
+        help="Minimum reference-speaker mode purity to treat a baseline cluster as uniquely identified.",
+    )
+    parser.add_argument(
+        "--selective-oracle-min-cluster-observations",
+        type=int,
+        default=2,
+        help="Minimum aligned quote observations required for mode-based cluster identity.",
+    )
     args = parser.parse_args()
 
     threshold_grid = []
@@ -1715,6 +2026,14 @@ def main() -> int:
         for item in args.reporting_verbs.split(",")
         if item.strip()
     })
+    try:
+        case_quote_indices = parse_quote_indices(args.case_quotes)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not 0.0 <= args.selective_oracle_min_cluster_purity <= 1.0:
+        parser.error("--selective-oracle-min-cluster-purity must be between 0 and 1")
+    if args.selective_oracle_min_cluster_observations < 1:
+        parser.error("--selective-oracle-min-cluster-observations must be at least 1")
     source = args.source.expanduser().resolve()
     reference_csv = args.reference_csv.expanduser().resolve()
     output_dir = args.output_dir.expanduser().resolve()
@@ -1751,7 +2070,11 @@ def main() -> int:
         ),
         "modern_qa_speaker_ranking_mode": args.speaker_ranking_mode,
         "modern_qa_capture_candidate_scores": bool(
-            args.character_identity_experiments
+            args.character_identity_experiments or case_quote_indices
+        ),
+        "modern_qa_candidate_audit_quote_indices": (
+            None if args.character_identity_experiments
+            else sorted(case_quote_indices) if case_quote_indices else []
         ),
         "modern_qa_reporting_verbs": reporting_verbs or None,
         "pronominalCorefOnly": not args.allow_non_pronominal_coref,
@@ -1765,6 +2088,9 @@ def main() -> int:
         character_local_radius=args.character_local_radius,
         reporting_verbs=reporting_verbs,
         narrator_name=args.narrator_name,
+        case_quote_indices=case_quote_indices,
+        selective_min_cluster_purity=args.selective_oracle_min_cluster_purity,
+        selective_min_cluster_observations=args.selective_oracle_min_cluster_observations,
     )
 
     # BookNLP writes diagnostic pickles into ./examples; isolate those files.
