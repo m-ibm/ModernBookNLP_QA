@@ -13,17 +13,22 @@ The original outputs remain unchanged:
   pointer for which a safe reference anchor exists.
 
 The new `Book.selective_oracle.*` pass starts from the baseline pointers. It
-preserves a pointer when the baseline COREF cluster maps uniquely to the
-reference speaker through either (a) a unique member name/role alias or (b) a
-reference-informed speaker-history mode meeting the configured minimum
-observation count and purity. A conflicting, unmapped or differently mapped
-cluster is replaced by the safe canonical oracle anchor, when one exists.
-Quotes without a safe anchor retain their baseline pointer.
+preserves a pointer when the selected mention itself has a manually adjudicated
+identity matching the reference, or when its baseline COREF cluster maps
+uniquely to that same identity through an unambiguous member name/role alias
+or very high-purity reference-linked speaker history. It corrects a pointer
+only when there is positive evidence that the selected mention/cluster maps
+to a different identity, when the baseline abstained but a safe anchor exists,
+or when a quote is explicitly marked for manual correction. Ambiguous or
+unmapped baseline clusters are **preserved**, not automatically overwritten:
+uncertainty alone does not prove a speaker assignment is wrong.
 
-This is intentionally a *reference-informed diagnostic*. It measures what the
-oracle could gain by not rewriting already-correct character assignments; the
-reference-history fallback is not an inference-time feature and must not be
-described as an autonomous model improvement.
+The default cluster-history purity threshold is deliberately conservative
+(`0.95`, minimum two aligned observations). Mention-level adjudications are
+available for cases where one surface form (such as `sir`) refers to different
+addressees in different occurrences and a global coref ID is contaminated.
+This is a reference-informed diagnostic, not an inference-time feature or an
+autonomous model improvement.
 
 Files:
 
@@ -33,7 +38,7 @@ Files:
   separate selective metrics, override counts and preservation counts.
 
 The thresholds can be varied with
-`--selective-oracle-min-cluster-purity` (default `0.70`) and
+`--selective-oracle-min-cluster-purity` (default `0.95`) and
 `--selective-oracle-min-cluster-observations` (default `2`).
 
 ## 2. Orphan cluster reconciliation and UNKNOWN identities
@@ -100,6 +105,20 @@ Output files:
 The binary replay bundle contains PyTorch tensors and should be loaded only
 from a trusted experiment run.
 
+For manually reviewed cases in the current uploaded baseline run, the example
+file `case_manual_adjudications.example.json` records:
+- selected mention 727 (`sir`) refers to Inspector Borlú: preserve it for q95,
+  but correct q96 because Corwi is speaking there;
+- selected mention 725 (`sir`) refers to Commissar Gadlem: preserve q1000;
+- q23's selected description explicitly identifies a different boy, so force
+  the quote's safe Vilyem anchor.
+
+These are mention-specific/quote-specific adjudications, not a global
+`sir`→character rule. Combine them with the reviewed orphan link `574:229`
+for q27; this links the `your`/boy chain to Vilyem's named cluster. Entity and
+COREF indices are specific to the exact baseline run. Re-check them after any
+pipeline or preprocessing change.
+
 ## 4. Future-candidate window replay
 
 Run the oracle experiment first. Then, from the repository root:
@@ -154,6 +173,23 @@ The main experiment's new arguments are:
 - `--selective-oracle-min-cluster-observations`: minimum history count.
 - `--manual-orphan-cluster-links`: optional manually reviewed
   `orphan_coref_id:named_coref_id` links.
+- `--manual-case-adjudications`: optional JSON with
+  `entity_identity_by_index` and `force_oracle_quote_indices`; see the
+  checked-in example for q23, q95/q96 and q1000.
+
+For the reviewed baseline run, the selective case is:
+
+~~~bash
+python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+  --source "/path/to/Chapter_Book.txt" \
+  --reference-csv "/path/to/book.csv" \
+  --output-dir Working_files/selective_oracle_case_audit \
+  --manual-orphan-cluster-links "574:229" \
+  --manual-case-adjudications experiments/oracle_speaker_ablation/case_manual_adjudications.example.json
+~~~
+
+The manual example should be treated as an adjudication fixture for this exact
+archive, not as reusable indices for another book or regenerated entity list.
 
 The original full-oracle results, threshold sweep and optional character
 identity experiment remain available. Candidate auditing is selective by
@@ -165,7 +201,8 @@ existing `--character-identity-experiments` mode requests it.
 The reference CSV is maintained project data, not independently adjudicated
 gold. Both oracle variants are reference-informed upper-bound diagnostics.
 The selective oracle is not evidence that the baseline speaker model already
-knows an unmapped character; an unresolvable cluster is replaced only because
-the reference supplies a safe anchor. Candidate-window replay is a controlled
+knows an unmapped character. It preserves ambiguous pointers unless a manual
+case adjudication or positive wrong-identity mapping justifies correction.
+Candidate-window replay is a controlled
 re-scoring experiment over fixed ModernBERT representations, not retraining and
 not a different encoder context window.
