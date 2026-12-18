@@ -1364,9 +1364,16 @@ def build_orphan_cluster_reconciliation(
         elif status and status.startswith("ambiguous_"):
             assigned_identity = f"AMBIGUOUS_{next_ambiguous}"
             next_ambiguous += 1
+        elif status == "named_identity_without_PROP_cluster" and len(alias_identities) == 1:
+            assigned_identity = f"named:{next(iter(alias_identities))}"
+        elif status == "unconfirmed_single_or_low_purity_speaker_history":
+            # A named target may exist, but one weak quote association is not
+            # enough to merge identities. Keep it unresolved for adjudication.
+            assigned_identity = f"UNRESOLVED_{next_unknown}"
+            next_unknown += 1
         else:
-            # Every unresolved orphan receives its own UNKNOWN label; there is
-            # deliberately no shared catch-all unknown character.
+            # Each genuinely unlinked orphan gets its own UNKNOWN label; there
+            # is deliberately no shared catch-all unknown character.
             assigned_identity = f"UNKNOWN_{next_unknown}"
             next_unknown += 1
 
@@ -1407,6 +1414,12 @@ def build_orphan_cluster_reconciliation(
         ),
         "unknown_identity_count": sum(
             row["assigned_identity"].startswith("UNKNOWN_") for row in rows
+        ),
+        "unresolved_named_candidate_count": sum(
+            row["assigned_identity"].startswith("UNRESOLVED_") for row in rows
+        ),
+        "known_name_without_prop_anchor_count": sum(
+            row["assigned_identity"].startswith("named:") for row in rows
         ),
         "ambiguous_cluster_count": sum(
             row["assigned_identity"].startswith("AMBIGUOUS_") for row in rows
@@ -2251,6 +2264,14 @@ def main() -> int:
         default=2,
         help="Minimum aligned quote observations required for mode-based cluster identity.",
     )
+    parser.add_argument(
+        "--manual-orphan-cluster-links",
+        default="",
+        help=(
+            "Optional comma-separated manually reviewed baseline_coref_id:named_coref_id "
+            "links, e.g. '574:229' for the Vilyem chain in this baseline run."
+        ),
+    )
     args = parser.parse_args()
 
     threshold_grid = []
@@ -2279,6 +2300,9 @@ def main() -> int:
     })
     try:
         case_quote_indices = parse_quote_indices(args.case_quotes)
+        manual_orphan_links = parse_manual_cluster_links(
+            args.manual_orphan_cluster_links
+        )
     except ValueError as exc:
         parser.error(str(exc))
     if not 0.0 <= args.selective_oracle_min_cluster_purity <= 1.0:
@@ -2414,6 +2438,21 @@ def main() -> int:
     write_alignment(
         output_dir / "selective_oracle_speaker_alignment.csv",
         captured["selective_alignment"],
+    )
+
+    orphan_reconciliation = build_orphan_cluster_reconciliation(
+        entities,
+        captured["baseline_assignments"],
+        captured["selective_alignment"],
+        load_reference(reference_csv),
+        manual_links=manual_orphan_links,
+    )
+    orphan_reconciliation_path = (
+        output_dir / "orphan_cluster_reconciliation.json"
+    )
+    orphan_reconciliation_path.write_text(
+        json.dumps(orphan_reconciliation, ensure_ascii=False, indent=2),
+        encoding="utf-8",
     )
 
     case_score_audit = captured["case_candidate_score_audit"]
@@ -2843,6 +2882,7 @@ def main() -> int:
             "case_quote_indices": sorted(case_quote_indices),
             "selective_oracle_min_cluster_purity": args.selective_oracle_min_cluster_purity,
             "selective_oracle_min_cluster_observations": args.selective_oracle_min_cluster_observations,
+            "manual_orphan_cluster_links": manual_orphan_links,
             "character_identity_experiments": args.character_identity_experiments,
             "character_local_radius": args.character_local_radius,
             "reporting_verbs": reporting_verbs or "package_default",
@@ -2879,6 +2919,21 @@ def main() -> int:
             ),
         },
         "case_replay": case_audit_outputs,
+        "orphan_cluster_reconciliation": {
+            "file": orphan_reconciliation_path.name,
+            "summary": {
+                key: value for key, value in orphan_reconciliation.items()
+                if key not in {"clusters", "manual_links", "missing_manual_targets"}
+            },
+            "manual_links": manual_orphan_links,
+            "note": (
+                "This sidecar maps no-PROP_PER clusters to existing PROP_PER "
+                "clusters when identity evidence is unique. Other coherent "
+                "unlinked clusters receive individual UNKNOWN_n labels; "
+                "ambiguous and weakly mapped clusters remain explicitly marked "
+                "instead of being collapsed into a catch-all unknown."
+            ),
+        },
         "character_identity_experiments": {
             "enabled": bool(args.character_identity_experiments),
             "identity_bootstrap": (
@@ -2962,6 +3017,8 @@ def main() -> int:
         "The standard Book.entities / Book.quotes / Book.book files are the predicted-speaker baseline. The Book.oracle.* files contain the full oracle pass; Book.selective_oracle.* contains the selective pass. See both alignment CSVs for per-quote decisions.",
         "",
         "The selective pass preserves a baseline speaker cluster only when it maps uniquely to the reference speaker. Its cluster-history mapping uses reference labels and is intentionally an oracle-only diagnostic.",
+        "",
+        "orphan_cluster_reconciliation.json attempts to link every baseline PER cluster without a PROP_PER member to an existing named cluster first. It allocates distinct UNKNOWN_n labels only where no named target is found; ambiguous and unconfirmed mappings remain explicit.",
         "",
         f"Case-forensic quote IDs: {', '.join(map(str, sorted(case_quote_indices))) if case_quote_indices else 'disabled'}.",
         "case_candidate_audit.jsonl contains full per-context candidate lists, scores/logits, mention spans and context text. Book.case_replay.pt stores the paired contextual embeddings and trained scoring head for future-window replays.",
