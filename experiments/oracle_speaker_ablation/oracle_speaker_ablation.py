@@ -1579,9 +1579,21 @@ def build_orphan_cluster_reconciliation(
                 ),
             })
 
+    present_orphan_ids = set(ordered_orphans)
+    unmatched_manual_links = [
+        {
+            "orphan_coref_id": str(orphan_id),
+            "requested_named_coref_id": str(named_id),
+            "reason": "orphan_coref_id_not_present_or_has_PROP_PER_member",
+        }
+        for orphan_id, named_id in manual_links.items()
+        if str(orphan_id) not in present_orphan_ids
+    ]
+
     return {
         "manual_mention_overrides": manual_mention_overrides,
         "manual_mention_override_errors": manual_mention_override_errors,
+        "unmatched_manual_links": unmatched_manual_links,
         "methodology": (
             "This is a sidecar identity reconciliation audit. First, every "
             "baseline PER cluster containing no PROP_PER is checked for a unique "
