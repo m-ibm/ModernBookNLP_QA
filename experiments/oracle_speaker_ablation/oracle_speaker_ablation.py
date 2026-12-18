@@ -1601,6 +1601,7 @@ def write_case_candidate_audit(
     selective_assignments: list[Any],
     manual_mention_identity_map: dict[str, str] | None = None,
     manual_cluster_links: dict[str, str] | None = None,
+    manual_force_oracle_quotes: set[int] | None = None,
 ) -> int:
     """Write every ModernQA candidate/logit and all available context tokens for selected cases."""
     alignment_by_quote = {
@@ -1767,8 +1768,8 @@ def write_case_candidate_audit(
                 "reference_alignment": alignment_row,
                 "manual_case_adjudication": {
                     "entity_identity_by_index": manual_mention_identity_map or {},
-                    "force_oracle_quote": quote_index in set(
-                        getattr(write_case_candidate_audit, "_manual_force_quotes", set())
+                    "force_oracle_quote": quote_index in (
+                        manual_force_oracle_quotes or set()
                     ),
                 },
                 "candidates": candidates,
@@ -2755,6 +2756,7 @@ def main() -> int:
             selective_assignments,
             manual_mention_identity_map=manual_mention_identity_map,
             manual_cluster_links=manual_orphan_links,
+            manual_force_oracle_quotes=manual_force_oracle_quotes,
         )
         # Include forced per-quote adjudications in the human-readable audit.
         case_audit_outputs["manual_force_oracle_quote_indices"] = sorted(
