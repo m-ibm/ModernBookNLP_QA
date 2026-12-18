@@ -51,15 +51,15 @@ cluster that contains no `PROP_PER` mention.
 
 The resolution order is:
 
-1. Link through a unique member-name or uniquely identifying professional-role
-   alias to a cluster that contains a `PROP_PER` anchor.
-2. Link through repeated, high-purity reference-linked speaker history.
-   This is oracle-only evidence and is deliberately stricter than a single
-   speaker-pointer observation.
-3. Apply an explicit, manually reviewed orphan-to-named-cluster link when
-   supplied with `--manual-orphan-cluster-links`, for example
-   `--manual-orphan-cluster-links "0:228,574:229"` for the reviewed Vilyem chain in
-   the current baseline archive.
+1. Honor an explicit, manually reviewed orphan-to-named-cluster link when
+   supplied with `--manual-orphan-cluster-links`. For this baseline run the
+   reviewed links are `0:228,574:229`: narrator pronouns to Borlú, and the
+   `your`/boy chain to Vilyem.
+2. Otherwise, link through a unique member-name or uniquely identifying
+   professional-role alias to a cluster that contains a `PROP_PER` anchor.
+3. If no unique alias exists, link through repeated, high-purity
+   reference-linked speaker history (at least two observations and default
+   purity `0.95`). This is oracle-only evidence.
 4. Only when no named target can be identified, assign a distinct `UNKNOWN_n`
    label to that orphan cluster. `UNKNOWN_1`, `UNKNOWN_2`, etc. are individual
    identities, never one shared catch-all. Conflicted clusters are
