@@ -122,6 +122,8 @@ file `case_manual_adjudications.example.json` records:
 - selected mention 727 (`sir`) refers to Inspector Borlú: preserve it for q95,
   but correct q96 because Corwi is speaking there;
 - selected mention 725 (`sir`) refers to Commissar Gadlem: preserve q1000;
+- q7 and q83 are the manually verified Borlú turn-taking errors; force their
+  safe Borlú anchors;
 - q23's selected description explicitly identifies a different boy, so force
   the quote's safe Vilyem anchor.
 
@@ -191,7 +193,7 @@ The main experiment's new arguments are:
   `orphan_coref_id:named_coref_id` links.
 - `--manual-case-adjudications`: optional JSON with
   `entity_identity_by_index` and `force_oracle_quote_indices`; see the
-  checked-in example for q23, q95/q96 and q1000.
+  checked-in example for q7, q23, q83, q95/q96 and q1000.
 - `--critical-breakpoints` on the replay runner: evaluate every exact future
   candidate entry distance to find the minimum successful horizon.
 
