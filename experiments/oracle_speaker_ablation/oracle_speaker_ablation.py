@@ -3399,6 +3399,8 @@ def main() -> int:
     q_selective_all = captured["selective_metrics"]["quote_speaker_coreference"]["all_aligned"]
     q_selective_override = captured["selective_metrics"]["quote_speaker_coreference"]["oracle_overridden"]
     fp = captured["metrics"]["first_person_pronouns_inside_aligned_quotes"]
+    q_reconciled = orphan_reconciled_metrics["quote_speaker_coreference"]["all_aligned"]
+    q_selective_reconciled = selective_reconciled_metrics["quote_speaker_coreference"]["all_aligned"]
     report = [
         "# Oracle-speaker coreference ablation",
         "",
@@ -3423,6 +3425,15 @@ def main() -> int:
         f"- Selective-oracle overrides: {captured['selective_summary'].get('selective_oracle_overrides', 0)}",
         f"- Baseline pointers preserved as already correct: {captured['selective_summary'].get('preserved_baseline_already_correct', 0)}",
         f"- Aligned quotes with no safe correction anchor: {captured['selective_summary'].get('no_safe_anchor_kept_baseline', 0)}",
+        "",
+        "## Orphan/coreference identity reconciliation (B-cubed)",
+        "",
+        "| Variant | n | Baseline F1 | Reconciled F1 | Delta (pp) |",
+        "|---|---:|---:|---:|---:|",
+        f"| Baseline speaker pointers | {q_reconciled['baseline']['n']} | {100*q_reconciled['baseline']['f1']:.2f}% | {100*q_reconciled['oracle']['f1']:.2f}% | {100*q_reconciled['delta_f1']:+.2f} |",
+        f"| Selective-oracle pointers | {q_selective_reconciled['baseline']['n']} | {100*q_selective_reconciled['baseline']['f1']:.2f}% | {100*q_selective_reconciled['oracle']['f1']:.2f}% | {100*q_selective_reconciled['delta_f1']:+.2f} |",
+        "",
+        "These figures compare the unchanged baseline COREF IDs with the applied orphan-reconciliation IDs; the second row additionally uses the selective-oracle quote pointers. The named-cluster links and occurrence-level splits are reference/manual informed.",
         "",
         "## First-person pronouns inside aligned quotes",
         "",
