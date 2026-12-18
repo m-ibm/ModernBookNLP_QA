@@ -1264,11 +1264,8 @@ def build_orphan_cluster_reconciliation(
     for row in alignment:
         if row.get("reference_overlap_status") != "aligned":
             continue
-        quote_index = int(row["quote_index"])
         # A quote-speaker alignment only counts when its baseline pointer is
         # already inside this cluster; this remains an oracle diagnostic signal.
-        if quote_index >= len(alignment):
-            continue
         cluster = row.get("baseline_speaker_cluster")
         if cluster not in (None, ""):
             quote_history[str(cluster)][str(row["reference_identity"])] += 1
@@ -1282,6 +1279,7 @@ def build_orphan_cluster_reconciliation(
     )
     rows = []
     next_unknown = 1
+    next_unresolved = 1
     next_ambiguous = 1
     missing_manual_targets = []
     for cluster in ordered_orphans:
@@ -1369,8 +1367,8 @@ def build_orphan_cluster_reconciliation(
         elif status == "unconfirmed_single_or_low_purity_speaker_history":
             # A named target may exist, but one weak quote association is not
             # enough to merge identities. Keep it unresolved for adjudication.
-            assigned_identity = f"UNRESOLVED_{next_unknown}"
-            next_unknown += 1
+            assigned_identity = f"UNRESOLVED_{next_unresolved}"
+            next_unresolved += 1
         else:
             # Each genuinely unlinked orphan gets its own UNKNOWN label; there
             # is deliberately no shared catch-all unknown character.
