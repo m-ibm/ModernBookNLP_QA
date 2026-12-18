@@ -60,9 +60,10 @@ The resolution order is:
 4. Only when no named target can be identified, assign a distinct `UNKNOWN_n`
    label to that orphan cluster. `UNKNOWN_1`, `UNKNOWN_2`, etc. are individual
    identities, never one shared catch-all. Conflicted clusters are
-   `AMBIGUOUS_n`; weakly supported possible name links are
-   `UNRESOLVED_n`; a name known from a nominal mention without a proper-name
-   cluster is `named:<reference identity>`.
+   `AMBIGUOUS_n`; a weak reference-history hint remains a distinct
+   `UNKNOWN_n` with its suggested reference identity retained in the audit;
+   a name known from a nominal mention without a proper-name cluster is
+   `named:<reference identity>`.
 
 This is a sidecar mapping for identity reconciliation. It does not mutate the
 numeric COREF IDs in the baseline BookNLP files. A manual mapping is recorded
