@@ -375,6 +375,7 @@ def build_selective_oracle_speaker_map(
     baseline_assignments: list[Any],
     min_cluster_purity: float = 0.70,
     min_cluster_observations: int = 2,
+    manual_cluster_links: dict[str, str] | None = None,
     precomputed_oracle_result: tuple[
         list[int | None], list[dict[str, Any]], dict[str, Any]
     ] | None = None,
@@ -429,6 +430,7 @@ def build_selective_oracle_speaker_map(
             alias_to_identities[role_alias].update(identities)
 
     cluster_alias_identities: dict[str, set[str]] = collections.defaultdict(set)
+    prop_cluster_identities: dict[str, set[str]] = collections.defaultdict(set)
     for entity_index, entity in enumerate(entities):
         _start, _end, prop, ner_type, text = entity_fields(entity)
         if ner_type != "PER" or prop == "PRON" or entity_index >= len(baseline_assignments):
@@ -441,6 +443,17 @@ def build_selective_oracle_speaker_map(
             matched.update(alias_to_identities.get(alias, set()))
         if matched:
             cluster_alias_identities[str(cluster)].update(matched)
+            if prop == "PROP":
+                prop_cluster_identities[str(cluster)].update(matched)
+
+    # Manually reviewed orphan links are accepted only when the target cluster
+    # contains PROP_PER mentions that resolve to exactly one reference identity.
+    manual_link_sources: dict[str, str] = {}
+    for orphan_cluster, named_cluster in (manual_cluster_links or {}).items():
+        target_identities = prop_cluster_identities.get(str(named_cluster), set())
+        if len(target_identities) == 1:
+            cluster_alias_identities[str(orphan_cluster)].update(target_identities)
+            manual_link_sources[str(orphan_cluster)] = str(named_cluster)
 
     # Reference identities observed among baseline quote pointers provide a
     # second, lower-confidence way to identify fragmented/unnamed clusters.
@@ -470,7 +483,12 @@ def build_selective_oracle_speaker_map(
         if len(alias_identities) == 1:
             cluster_mapping[cluster] = {
                 "identity": next(iter(alias_identities)),
-                "source": "unique_member_name_or_role_alias",
+                "source": (
+                    "manual_reviewed_orphan_to_PROP_PER_cluster"
+                    if cluster in manual_link_sources
+                    else "unique_member_name_or_role_alias"
+                ),
+                "manual_target_coref_id": manual_link_sources.get(cluster),
                 "purity": 1.0,
                 "observation_count": int(sum(observations.values())),
                 "alias_identity_count": 1,
@@ -1718,6 +1736,7 @@ def _install_coref_hook(
     case_quote_indices: set[int] | None = None,
     selective_min_cluster_purity: float = 0.70,
     selective_min_cluster_observations: int = 2,
+    manual_orphan_cluster_links: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     original_tag = nlp.litbank_coref.tag
     captured: dict[str, Any] = {}
@@ -1767,6 +1786,7 @@ def _install_coref_hook(
                 baseline_assignments,
                 min_cluster_purity=selective_min_cluster_purity,
                 min_cluster_observations=selective_min_cluster_observations,
+                manual_cluster_links=manual_orphan_cluster_links,
                 precomputed_oracle_result=(
                     oracle_mentions, alignment, alignment_summary
                 ),
@@ -2364,6 +2384,7 @@ def main() -> int:
         case_quote_indices=case_quote_indices,
         selective_min_cluster_purity=args.selective_oracle_min_cluster_purity,
         selective_min_cluster_observations=args.selective_oracle_min_cluster_observations,
+        manual_orphan_cluster_links=manual_orphan_links,
     )
 
     # BookNLP writes diagnostic pickles into ./examples; isolate those files.
