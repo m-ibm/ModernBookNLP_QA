@@ -1,0 +1,50 @@
+{
+  "alignment": {
+    "predicted_quotes": 3196,
+    "found_in_source": 2979,
+    "not_found_in_source": 217,
+    "unique_quote_anchors": 2340,
+    "reference_dialogue_rows": 3151,
+    "aligned_quotes_identity_coverage_ge_0_80": 2635,
+    "ambiguous_or_below_threshold": 10,
+    "no_reference_dialogue_overlap": 334,
+    "chapters": 29,
+    "method": "NFKC/casefold alphanumeric normalized quote lookup; repeated strings disambiguated by piecewise interpolation over unique quote token-start/source-position anchors."
+  },
+  "prediction_changes": {
+    "identity_sum_vs_baseline": 144,
+    "dialogue_oof_vs_baseline": 173,
+    "abstention_retained_quotes": 1592,
+    "abstention_retained_predictions_equal_baseline": 1592
+  },
+  "metrics": {
+    "baseline": {"precision": 0.5674127245543185, "recall": 0.36103428962224754, "f1": 0.44128624855081783, "n": 2635},
+    "identity_sum": {"precision": 0.5675833114418084, "recall": 0.3691899284215526, "f1": 0.4473783690811529, "n": 2635},
+    "dialogue_neighbour_oof": {"precision": 0.5610977520027313, "recall": 0.3756908489129246, "f1": 0.45004666061691145, "n": 2635},
+    "abstention_oof_assigned_only": {"precision": 0.6322380425060373, "recall": 0.501737226954899, "f1": 0.5594784485435383, "n": 1592, "coverage": 0.6041745730550284},
+    "baseline_on_abstention_retained_subset": {"precision": 0.6322380425060373, "recall": 0.501737226954899, "f1": 0.5594784485435383, "n": 1592},
+    "abstention_oof_all_quotes_unknown_singleton": {"precision": 0.7778075763455185, "recall": 0.2506157825980658, "f1": 0.3790867890374524, "n": 2635}
+  },
+  "chapter_macro_f1": {
+    "baseline": 0.5646765098788872,
+    "identity_sum": 0.5716710291055447,
+    "dialogue_neighbour_oof": 0.568429602260058
+  },
+  "chapter_win_loss_counts": {
+    "identity_sum_vs_baseline": {"better": 17, "worse": 8, "equal": 4},
+    "dialogue_oof_vs_baseline": {"better": 17, "worse": 10, "equal": 2}
+  },
+  "chapter_bootstrap_95pct_ci_macro_chapter_f1_difference": {
+    "identity_sum_minus_baseline": [0.0017405782799334636, 0.013033178485500521],
+    "dialogue_oof_minus_baseline": [-0.0048521040826483165, 0.012220639909713425]
+  },
+  "dialogue_selected_weight_counts": {"0.5": 28, "0.1": 1},
+  "abstention_selected_threshold_counts": {"0.64": 24, "0.66": 4, "0.62": 1},
+  "notes": [
+    "Metrics cover aligned predicted spans where one reference identity covers at least 80% of located source text.",
+    "The reference book.csv is a manually maintained project reference, not independently audited gold truth.",
+    "Dialogue weights and abstention thresholds are selected leave-one-chapter-out within this one novel; this is not cross-book validation.",
+    "ModernBookNLP COREF 0 is the book-level narrator identity; only None is treated as an abstention.",
+    "The second LitBankCoref pass after reranking is not executed by the offline evaluator."
+  ]
+}
