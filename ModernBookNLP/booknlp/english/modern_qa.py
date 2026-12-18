@@ -155,6 +155,7 @@ class ModernQA(nn.Module) :
 
         self.special_ids = torch.LongTensor([50280, 50282, 50283, 50281, 50284])
         self.capture_candidate_embeddings = False
+        self.capture_candidate_embedding_quote_indices = None
         self.last_embedding_audit = []
 
     def _get_input_embeddings(self, g, input_ids, att_mask,  st, et) : 
@@ -206,14 +207,21 @@ class ModernQA(nn.Module) :
                     raise RuntimeError(
                         "ModernQA embedding audit IDs do not align with quote/mention nodes"
                     )
-                self.last_embedding_audit.append({
-                    "batch_index": int(getattr(self, "current_batch_index", -1)),
-                    "graph_in_batch_index": int(bs),
-                    "quote_indices": quote_ids,
-                    "quote_embeddings": qx.detach().float().cpu(),
-                    "mention_indices": mention_ids,
-                    "mention_embeddings": mx.detach().float().cpu(),
-                })
+                target_ids = self.capture_candidate_embedding_quote_indices
+                selected_positions = [
+                    index for index, quote_id in enumerate(quote_ids)
+                    if target_ids is None or quote_id in target_ids
+                ]
+                if selected_positions:
+                    selected_quote_ids = [quote_ids[index] for index in selected_positions]
+                    self.last_embedding_audit.append({
+                        "batch_index": int(getattr(self, "current_batch_index", -1)),
+                        "graph_in_batch_index": int(bs),
+                        "quote_indices": selected_quote_ids,
+                        "quote_embeddings": qx[selected_positions].detach().float().cpu(),
+                        "mention_indices": mention_ids,
+                        "mention_embeddings": mx.detach().float().cpu(),
+                    })
 
             qx_rep = qx.repeat_interleave(mx.size(0), dim=0)   # [q*m, H]
 
@@ -331,6 +339,7 @@ class GraphQuotationAttribution:
         speaker_ranking_mode: str = "model",
         capture_candidate_scores: bool = False,
         reporting_verbs: Optional[List[str]] = None,
+        candidate_audit_quote_indices: Optional[List[int]] = None,
     ):
 
         (
@@ -345,6 +354,10 @@ class GraphQuotationAttribution:
             )
         self.speaker_ranking_mode = speaker_ranking_mode
         self.capture_candidate_scores = bool(capture_candidate_scores)
+        self.candidate_audit_quote_indices = (
+            {int(index) for index in candidate_audit_quote_indices}
+            if candidate_audit_quote_indices is not None else None
+        )
         self.last_candidate_embedding_audit = []
         self.reporting_verbs = (
             {str(verb).casefold() for verb in reporting_verbs}
@@ -354,6 +367,9 @@ class GraphQuotationAttribution:
         self.last_attribution_diagnostics = []
         self.model = ModernQA(MODEL_CONFIG)
         self.model.capture_candidate_embeddings = self.capture_candidate_scores
+        self.model.capture_candidate_embedding_quote_indices = (
+            self.candidate_audit_quote_indices
+        )
         if not is_direct : 
             model_path = os.path.join(MODEL_PATH, "ModernBERT_T2000.safetensors")
             if not os.path.exists(model_path) : 
@@ -620,10 +636,16 @@ class GraphQuotationAttribution:
                                     "context_graph_index": this_context_index,
                                 }
 
-                            if self.capture_candidate_scores:
-                                # Preserve all scored candidate logits in memory for
-                                # the identity/candidate ablation. The model is run
-                                # only once; downstream variants reuse these values.
+                            if (
+                                self.capture_candidate_scores
+                                and (
+                                    self.candidate_audit_quote_indices is None
+                                    or int(qg) in self.candidate_audit_quote_indices
+                                )
+                            ):
+                                # Preserve the complete candidate list only for
+                                # requested quote cases (or all quotes for the
+                                # existing identity ablation).
                                 self.last_candidate_score_audit.append({
                                     "quote_index": int(qg),
                                     "context_graph_index": int(this_context_index),
