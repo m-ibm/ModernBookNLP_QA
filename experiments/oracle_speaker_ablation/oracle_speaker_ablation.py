@@ -1795,9 +1795,17 @@ def _install_coref_hook(
                 "Manual entity identity map refers to identities absent from "
                 f"the reference CSV: {invalid_manual_identities}"
             )
+        invalid_manual_mentions = []
+        for index in manual_mention_identity_map:
+            try:
+                numeric_index = int(index)
+            except (TypeError, ValueError):
+                invalid_manual_mentions.append(index)
+                continue
+            if numeric_index < 0 or numeric_index >= len(raw_entities):
+                invalid_manual_mentions.append(index)
         invalid_manual_mentions = sorted(
-            int(index) for index in manual_mention_identity_map
-            if not index.isdigit() or int(index) >= len(raw_entities)
+            invalid_manual_mentions, key=lambda value: str(value)
         )
         if invalid_manual_mentions:
             raise ValueError(
