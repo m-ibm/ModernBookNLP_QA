@@ -1326,7 +1326,6 @@ def build_orphan_cluster_reconciliation(
     )
     rows = []
     next_unknown = 1
-    next_unresolved = 1
     next_ambiguous = 1
     missing_manual_targets = []
     for cluster in ordered_orphans:
@@ -1353,15 +1352,20 @@ def build_orphan_cluster_reconciliation(
 
         manual_target = manual_links.get(cluster)
         if manual_target is not None:
-            if manual_target in prop_clusters:
+            target_identities = prop_cluster_identity.get(manual_target, set())
+            if manual_target in prop_clusters and len(target_identities) == 1:
                 target_cluster = manual_target
                 link_method = "manual_reviewed_orphan_to_PROP_PER_cluster"
                 status = "linked"
+                suggested_identity = next(iter(target_identities))
             else:
                 missing_manual_targets.append({
                     "orphan_coref_id": cluster,
                     "requested_named_coref_id": manual_target,
-                    "reason": "target_cluster_has_no_PROP_PER_member",
+                    "reason": (
+                        "target_cluster_does_not_have_one_unambiguous_PROP_PER_identity"
+                    ),
+                    "target_identity_candidates": sorted(target_identities),
                 })
 
         if status is None and len(alias_identities) == 1:
