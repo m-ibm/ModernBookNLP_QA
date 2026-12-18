@@ -133,9 +133,13 @@ file `case_manual_adjudications.example.json` records:
   the quote's safe Vilyem anchor.
 
 These are mention-specific/quote-specific adjudications, not a global
-`sir`→character rule. Combine them with the reviewed orphan link `0:228,574:229`
-for q27; this links the `your`/boy chain to Vilyem's named cluster. Entity and
-COREF indices are specific to the exact baseline run. Re-check them after any
+`sir`→character rule. Combine them with the reviewed orphan links
+`0:228,574:229`: the first links the narrator's pronoun cluster to Borlú; the
+second links the `your`/boy chain to Vilyem. The reconciliation splits the
+reviewed `sir` occurrences (727 and 725) from their mixed global cluster and
+attaches them to the respective named Prop clusters. Other `sir` occurrences
+in that mixed cluster remain an explicit ambiguous identity. Entity and COREF
+indices are specific to the exact baseline run. Re-check them after any
 pipeline or preprocessing change.
 
 ## 4. Future-candidate window replay
@@ -211,6 +215,18 @@ python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
   --output-dir Working_files/selective_oracle_case_audit \
   --manual-orphan-cluster-links "0:228,574:229" \
   --manual-case-adjudications experiments/oracle_speaker_ablation/case_manual_adjudications.example.json
+~~~
+
+Run the focused helper tests and syntax check locally:
+
+~~~bash
+python -m unittest discover -s experiments/oracle_speaker_ablation -p 'test_*.py' -v
+python -m py_compile \
+  ModernBookNLP/booknlp/english/modern_qa.py \
+  ModernBookNLP/booknlp/english/inp_to_graph.py \
+  ModernBookNLP/booknlp/english/english_booknlp.py \
+  experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+  experiments/oracle_speaker_ablation/replay_case_speakers.py
 ~~~
 
 The manual example should be treated as an adjudication fixture for this exact
