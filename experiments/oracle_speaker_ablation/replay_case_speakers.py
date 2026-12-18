@@ -360,6 +360,7 @@ def replay_case(
                     "candidate_count": len(eligible),
                     "top1_entity_index": eligible[0]["entity_index"],
                     "top1_entity_text": eligible[0]["text"],
+                    "top1_identity_reference_ids": eligible[0]["reference_identity_ids"],
                     "top1_probability": probabilities[0],
                     "second_probability": (
                         probabilities[1] if len(probabilities) > 1 else 0.0
@@ -393,7 +394,12 @@ def replay_case(
             default=None,
         )
         selected_candidate = (
-            winner["candidates"][0] if winner is not None else None
+            {
+                "entity_index": winner["top1_entity_index"],
+                "text": winner["top1_entity_text"],
+                "reference_identity_ids": winner["top1_identity_reference_ids"],
+            }
+            if winner is not None else None
         )
         all_candidates = [
             candidate
@@ -405,6 +411,10 @@ def replay_case(
             if reference_identity is not None
             and reference_identity in candidate["reference_identity_ids"]
         ]
+        target_present_in_eligible_context = any(
+            context.get("target_candidate_present", False)
+            for context in context_results
+        )
         min_target_future_distance = min(
             (
                 candidate["distance_after_quote_tokens"]
@@ -418,21 +428,19 @@ def replay_case(
             if selected_candidate is not None else []
         )
         selected_correct = (
-            reference_identity is not None
-            and selected_ids == [reference_identity]
+            selected_ids == [reference_identity]
+            if reference_identity is not None else None
         )
-        winning_target_rank = None
-        if winner is not None and reference_identity is not None:
-            for candidate in winner["candidates"]:
-                if reference_identity in candidate["reference_identity_ids"]:
-                    winning_target_rank = candidate["rank_in_context"]
-                    break
+        winning_target_rank = (
+            winner.get("target_candidate_rank")
+            if winner is not None else None
+        )
 
-        results_by_window.append({
+        window_result = {
             "future_window_tokens": (
                 "unbounded" if window is None else int(window)
             ),
-            "candidate_target_present_any_context": bool(target_candidates),
+            "candidate_target_present_any_context": target_present_in_eligible_context,
             "minimum_future_distance_to_target_candidate": min_target_future_distance,
             "winning_context_graph_index": (
                 winner["context_graph_index"] if winner is not None else None
@@ -456,18 +464,23 @@ def replay_case(
             "selected_identity_reference_ids": selected_ids,
             "reference_speaker_top1_correct": bool(selected_correct),
             "reference_speaker_candidate_rank_in_winner": winning_target_rank,
-            "context_results": context_results,
-            "winning_context_candidates": (
-                winner["candidates"] if winner is not None else []
-            ),
-        })
+        }
+        if include_candidate_details:
+            window_result["context_results"] = context_results
+            window_result["winning_context_candidates"] = (
+                winner.get("candidates", []) if winner is not None else []
+            )
+            results_by_window.append(window_result)
+        else:
+            critical_breakpoint_results.append(window_result)
 
+    all_evaluated_windows = results_by_window + critical_breakpoint_results
     successful_windows = [
-        result["future_window_tokens"] for result in results_by_window
-        if result["reference_speaker_top1_correct"]
+        result["future_window_tokens"] for result in all_evaluated_windows
+        if result["reference_speaker_top1_correct"] is True
     ]
     candidate_enter_windows = [
-        result["future_window_tokens"] for result in results_by_window
+        result["future_window_tokens"] for result in all_evaluated_windows
         if result["candidate_target_present_any_context"]
     ]
     return {
@@ -501,9 +514,10 @@ def replay_case(
             candidate_enter_windows[0] if candidate_enter_windows else None
         ),
         "minimum_tested_future_window_where_top1_is_correct": (
-            successful_windows[0] if successful_windows else None
+            min(successful_windows) if successful_windows else None
         ),
         "future_window_results": results_by_window,
+        "critical_breakpoint_results": critical_breakpoint_results,
     }
 
 
@@ -521,6 +535,15 @@ def main() -> int:
         type=float,
         default=1.0,
         help="Scale stored dialogue-context logit bias (ignored in ordinary model ranking mode).",
+    )
+    parser.add_argument(
+        "--critical-breakpoints",
+        action="store_true",
+        help=(
+            "Also evaluate every exact future-candidate start-distance breakpoint "
+            "for each case, using compact results. This finds the smallest "
+            "candidate horizon that makes the correct speaker top-1."
+        ),
     )
     args = parser.parse_args()
 
@@ -575,6 +598,7 @@ def main() -> int:
                 mention_embeddings,
                 future_windows,
                 logit_bias_scale=args.logit_bias_scale,
+                include_critical_breakpoints=args.critical_breakpoints,
             )
         )
 
@@ -616,11 +640,14 @@ def main() -> int:
         "bundle": str(bundle_path),
         "ranking_mode": bundle.get("ranking_mode"),
         "logit_bias_scale": args.logit_bias_scale,
+        "critical_breakpoints_enabled": args.critical_breakpoints,
         "replay_methodology": (
             "The saved trained ModernQA projection head re-scores captured "
             "contextual quote/mention embeddings; the output reports the "
             "maximum absolute logit reconstruction error against the original "
-            "ModernQA per-context model logits. Each future window masks "
+            "ModernQA per-context model logits. When --critical-breakpoints is "
+            "set, every unique future-mention start distance is evaluated using "
+            "compact per-case outputs. Each future window masks "
             "candidate mentions whose start token is more than that many tokens "
             "after the quote end; all prior candidates remain eligible. Each "
             "context uses its own softmax and the original cross-context rule "
