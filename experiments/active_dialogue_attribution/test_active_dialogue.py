@@ -285,8 +285,8 @@ class BookDirectoryLoadingTests(unittest.TestCase):
             ):
                 with (book_dir / filename).open("w", encoding="utf-8", newline="") as fh:
                     writer = csv.DictWriter(
-                        fh, fieldnames=list(rows[0]), delimiter="\\t",
-                        lineterminator="\\n",
+                        fh, fieldnames=list(rows[0]), delimiter="\t",
+                        lineterminator="\n",
                     )
                     writer.writeheader()
                     writer.writerows(rows)
