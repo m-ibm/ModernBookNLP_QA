@@ -297,12 +297,15 @@ Then replay future-candidate horizons from the saved case bundle:
 PYTHONPATH=ModernBookNLP python experiments/oracle_speaker_ablation/replay_case_speakers.py \
   --bundle Working_files/selective_oracle_case_audit/Book.case_replay.pt \
   --output Working_files/selective_oracle_case_audit/case_future_window_replay.json \
-  --future-windows "0,1,2,5,10,20,50,100,200,500,unbounded"
+  --future-windows "0,1,2,5,10,20,50,100,200,500,unbounded" \
+  --critical-breakpoints
 ```
 
 The replay re-scores saved ModernBERT quote/mention representations with the
 trained ModernQA projection head and reports the reconstruction error against
-the original candidate logits. It varies future-candidate eligibility, not the
+the original candidate logits. `--critical-breakpoints` additionally tests
+every exact future-mention entry distance to find the smallest horizon that
+makes the correct speaker top-1. It varies candidate eligibility, not the
 actual `N=2000`, `S=512` encoder windows. It does not require another transformer
 inference run when only the candidate horizon or saved ranking bias is changed.
 
