@@ -1234,6 +1234,71 @@ def parse_manual_cluster_links(value: str) -> dict[str, str]:
     return links
 
 
+def apply_orphan_cluster_reconciliation(
+    baseline_assignments: list[Any],
+    reconciliation: dict[str, Any],
+) -> tuple[list[Any], dict[str, Any]]:
+    """Apply orphan->named links and allocate a distinct ID to each orphan.
+
+    Existing named/coreference IDs are retained. Linked orphans take the ID of
+    their PROP_PER target; every non-linked orphan receives a fresh numeric ID
+    above the existing range. The source assignments are never mutated.
+    """
+    reconciled = list(baseline_assignments)
+    rows = list(reconciliation.get("clusters", []))
+    id_map: dict[str, Any] = {}
+    labels = {}
+    numeric_ids = []
+    for value in baseline_assignments:
+        try:
+            numeric_ids.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    next_id = max(numeric_ids, default=0) + 1
+
+    for row in rows:
+        source_id = str(row["orphan_coref_id"])
+        if row.get("status") == "linked" and row.get("target_named_coref_id") not in ("", None):
+            target_id = row["target_named_coref_id"]
+            try:
+                target_id = int(target_id)
+            except (TypeError, ValueError):
+                target_id = str(target_id)
+            reconciled_id = target_id
+        else:
+            reconciled_id = next_id
+            next_id += 1
+        id_map[source_id] = reconciled_id
+        labels[str(reconciled_id)] = row.get("assigned_identity", "")
+
+        row["reconciled_coref_id"] = reconciled_id
+        row["reconciliation_applied"] = True
+        row["merged_into_named_cluster"] = bool(
+            row.get("status") == "linked"
+        )
+
+    for index, value in enumerate(baseline_assignments):
+        mapped = id_map.get(str(value))
+        if mapped is not None:
+            reconciled[index] = mapped
+
+    reconciliation["applied_coref_id_map"] = id_map
+    reconciliation["reconciled_identity_labels"] = labels
+    reconciliation["reconciliation_applied"] = True
+    reconciliation["reconciled_coref_cluster_count"] = len({
+        str(value) for value in reconciled if value is not None
+    })
+    reconciliation["reconciled_unknown_cluster_count"] = sum(
+        str(row.get("assigned_identity", "")).startswith("UNKNOWN_")
+        for row in rows
+    )
+    reconciliation["reconciled_ambiguous_cluster_count"] = sum(
+        str(row.get("assigned_identity", "")).startswith("AMBIGUOUS_")
+        for row in rows
+    )
+    return reconciled, reconciliation
+
+
 def build_orphan_cluster_reconciliation(
     entities: list[tuple[Any, ...]],
     baseline_assignments: list[Any],
@@ -2209,6 +2274,8 @@ def _install_coref_hook(
         captured.update({
             "tokens": tokens,
             "entities": raw_entities,
+            "raw_refs": raw_refs,
+            "raw_genders": raw_genders,
             "quotes": list(quotes),
             "baseline_mentions": baseline_mentions,
             "oracle_mentions": oracle_mentions,
@@ -2571,6 +2638,54 @@ def main() -> int:
         load_reference(reference_csv),
         manual_links=manual_orphan_links,
     )
+    reconciled_assignments, orphan_reconciliation = (
+        apply_orphan_cluster_reconciliation(
+            captured["baseline_assignments"],
+            orphan_reconciliation,
+        )
+    )
+
+    # Run downstream BookNLP serialization on the reconciled assignment copy.
+    # The baseline, full-oracle and selective-oracle outputs remain untouched.
+    from booknlp.english.gender_inference_model_1 import GenderEM
+    reconciled_entities = copy.deepcopy(entities)
+    reconciled_refs = copy.deepcopy(captured["raw_refs"])
+    reconciled_gender_model = GenderEM(
+        tokens=tokens,
+        entities=reconciled_entities,
+        refs=reconciled_refs,
+        genders=nlp.gender_cats,
+        hyperparameterFile=nlp.gender_hyperparameterFile,
+    )
+    reconciled_genders = reconciled_gender_model.update_gender_from_coref(
+        copy.deepcopy(captured["raw_genders"]),
+        reconciled_entities,
+        reconciled_assignments,
+    )
+    write_entities(
+        output_dir / f"{args.book_id}.reconciled_orphan.entities",
+        reconciled_entities,
+        reconciled_assignments,
+    )
+    write_quotes(
+        output_dir / f"{args.book_id}.reconciled_orphan.quotes",
+        tokens,
+        quotes,
+        captured["baseline_mentions"],
+        reconciled_entities,
+        reconciled_assignments,
+    )
+    reconciled_book = nlp.get_syntax(
+        tokens,
+        reconciled_entities,
+        reconciled_assignments,
+        reconciled_genders,
+    )
+    (output_dir / f"{args.book_id}.reconciled_orphan.book").write_text(
+        json.dumps(reconciled_book, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
     orphan_reconciliation_path = (
         output_dir / "orphan_cluster_reconciliation.json"
     )
@@ -3050,6 +3165,11 @@ def main() -> int:
         "case_replay": case_audit_outputs,
         "orphan_cluster_reconciliation": {
             "file": orphan_reconciliation_path.name,
+            "outputs": [
+                f"{args.book_id}.reconciled_orphan.entities",
+                f"{args.book_id}.reconciled_orphan.quotes",
+                f"{args.book_id}.reconciled_orphan.book",
+            ],
             "summary": {
                 key: value for key, value in orphan_reconciliation.items()
                 if key not in {"clusters", "manual_links", "missing_manual_targets"}
@@ -3058,11 +3178,12 @@ def main() -> int:
             "manual_mention_identity_map": manual_mention_identity_map,
             "manual_force_oracle_quotes": sorted(manual_force_oracle_quotes),
             "note": (
-                "This sidecar maps no-PROP_PER clusters to existing PROP_PER "
-                "clusters when identity evidence is unique. Other coherent "
-                "unlinked clusters receive individual UNKNOWN_n labels; "
-                "ambiguous and weakly mapped clusters remain explicitly marked "
-                "instead of being collapsed into a catch-all unknown."
+                "The reconciliation is applied to a separate Book.reconciled_orphan.* "
+                "output variant. Linked orphan clusters reuse their target PROP_PER "
+                "cluster IDs; non-linked orphan clusters each receive a distinct "
+                "numeric COREF ID and an UNKNOWN_n, AMBIGUOUS_n or named: identity "
+                "label in the sidecar. Baseline, full-oracle and selective-oracle "
+                "assignments are not modified."
             ),
         },
         "character_identity_experiments": {
