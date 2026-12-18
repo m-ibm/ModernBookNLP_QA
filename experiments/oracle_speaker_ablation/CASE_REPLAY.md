@@ -128,7 +128,8 @@ Run the oracle experiment first. Then, from the repository root:
 PYTHONPATH=ModernBookNLP python experiments/oracle_speaker_ablation/replay_case_speakers.py \
   --bundle "/path/to/output/Book.case_replay.pt" \
   --output "/path/to/output/case_future_window_replay.json" \
-  --future-windows "0,1,2,5,10,20,50,100,200,500,unbounded"
+  --future-windows "0,1,2,5,10,20,50,100,200,500,unbounded" \
+  --critical-breakpoints
 ~~~
 
 For a focused set of cases, rerun the capture with e.g.
@@ -153,12 +154,15 @@ For every horizon the replay:
 
 The replay isolates candidate future eligibility. It does **not** re-run the
 ModernBERT encoder or change the underlying `N=2000`, `S=512` context windows.
-Thus it can identify the smallest tested future horizon that admits the
-correct candidate or makes that candidate rank first, but it cannot prove how
-the encoder would behave if the actual transformer context boundaries changed.
-`minimum_future_distance_to_target_candidate` in the output gives the exact
-mention-distance breakpoint at which a target-mapped candidate first enters;
-the requested horizon grid determines which model selections are evaluated.
+Thus it cannot prove how the encoder would behave if the actual transformer
+context boundaries changed. The optional `--critical-breakpoints` evaluates
+every unique future-mention start distance in each selected quote's candidate
+pools, in addition to the requested grid. Its compact
+`critical_breakpoint_results` identify the exact smallest candidate horizon
+at which the reference speaker becomes top-1. The output separately reports
+whether the target candidate is present at each horizon, its rank in the
+winning context, and the maximum absolute reconstruction error between
+replayed and original ModernQA logits.
 
 `--logit-bias-scale` varies stored dialogue-context bias when the original run
 used `--speaker-ranking-mode dialogue_context`; it has no effect in ordinary
@@ -177,6 +181,8 @@ The main experiment's new arguments are:
 - `--manual-case-adjudications`: optional JSON with
   `entity_identity_by_index` and `force_oracle_quote_indices`; see the
   checked-in example for q23, q95/q96 and q1000.
+- `--critical-breakpoints` on the replay runner: evaluate every exact future
+  candidate entry distance to find the minimum successful horizon.
 
 For the reviewed baseline run, the selective case is:
 
