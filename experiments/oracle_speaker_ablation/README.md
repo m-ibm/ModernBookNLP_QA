@@ -267,3 +267,46 @@ To run the four-way experiment after the helper tests pass:
       --narrator-name "Borlú"
 
 The end-to-end run requires the normal local BookNLP dependencies, spaCy model, and local BookNLP/ModernBERT checkpoints. These experiments remain opt-in and do not alter default attribution.
+
+## Selective oracle, orphan identities, and case replay
+
+The original full-oracle pass remains available. The same runner now also writes
+a conservative selective-oracle pass, a reconciliation audit for all PERSON
+clusters without a `PROP_PER` anchor (with distinct `UNKNOWN_1`, `UNKNOWN_2`, …
+only when no named target can be established), and complete per-case ModernQA
+candidate/embedding diagnostics for selected quote indices.
+
+See [CASE_REPLAY.md](CASE_REPLAY.md) for the methodology, output files,
+commands and limitations. The reviewed case-adjudication fixture is
+[case_manual_adjudications.example.json](case_manual_adjudications.example.json).
+
+For the exact baseline archive used in the recent inquiry, run:
+
+```bash
+python experiments/oracle_speaker_ablation/oracle_speaker_ablation.py \
+  --source "/path/to/Chapter_Book.txt" \
+  --reference-csv "/path/to/book.csv" \
+  --output-dir Working_files/selective_oracle_case_audit \
+  --manual-orphan-cluster-links "574:229" \
+  --manual-case-adjudications experiments/oracle_speaker_ablation/case_manual_adjudications.example.json
+```
+
+Then replay future-candidate horizons from the saved case bundle:
+
+```bash
+PYTHONPATH=ModernBookNLP python experiments/oracle_speaker_ablation/replay_case_speakers.py \
+  --bundle Working_files/selective_oracle_case_audit/Book.case_replay.pt \
+  --output Working_files/selective_oracle_case_audit/case_future_window_replay.json \
+  --future-windows "0,1,2,5,10,20,50,100,200,500,unbounded"
+```
+
+The replay re-scores saved ModernBERT quote/mention representations with the
+trained ModernQA projection head and reports the reconstruction error against
+the original candidate logits. It varies future-candidate eligibility, not the
+actual `N=2000`, `S=512` encoder windows. It does not require another transformer
+inference run when only the candidate horizon or saved ranking bias is changed.
+
+The manual mention and coreference indices in the example are specific to the
+uploaded run archive; re-check them if entity extraction, preprocessing, or
+the model changes. These are reference-informed diagnostics, not production
+changes. Run the model-independent tests locally before interpreting results.
