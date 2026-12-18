@@ -84,6 +84,8 @@ def _reference_cluster_maps(
     entities: list[list[Any]],
     assignments: list[Any],
     reference_rows: list[dict[str, Any]],
+    manual_mention_identity_map: dict[str, str] | None = None,
+    manual_cluster_links: dict[str, str] | None = None,
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """Map name-bearing mentions/clusters to reference identities without guessing."""
     _aliases, alias_to_ids = build_identity_aliases(reference_rows)
@@ -92,7 +94,12 @@ def _reference_cluster_maps(
     for entity_index, entity in enumerate(entities):
         start, end, prop, ner_type, text = entity_fields(tuple(entity))
         matched: set[str] = set()
-        if ner_type == "PER" and prop != "PRON":
+        manual_identity = (manual_mention_identity_map or {}).get(str(entity_index))
+        if manual_identity:
+            # An occurrence-level adjudication overrides an unreliable mixed
+            # COREF cluster for this mention only.
+            matched.add(str(manual_identity))
+        elif ner_type == "PER" and prop != "PRON":
             for alias in entity_alias_keys(text):
                 matched.update(alias_to_ids.get(alias, set()))
         mention_to_ids[str(entity_index)] = matched
@@ -100,6 +107,16 @@ def _reference_cluster_maps(
             cluster = assignments[entity_index]
             if cluster is not None:
                 cluster_to_ids[str(cluster)].update(matched)
+
+    # Reviewed orphan links apply to all mentions in the orphan chain, including
+    # pronouns that cannot be mapped by surface form alone.
+    for orphan_cluster, named_cluster in (manual_cluster_links or {}).items():
+        target_ids = cluster_to_ids.get(str(named_cluster), set())
+        if len(target_ids) == 1:
+            cluster_to_ids[str(orphan_cluster)].update(target_ids)
+            for entity_index, assignment in enumerate(assignments):
+                if str(assignment) == str(orphan_cluster):
+                    mention_to_ids[str(entity_index)].update(target_ids)
     return mention_to_ids, cluster_to_ids
 
 
@@ -173,7 +190,11 @@ def replay_case(
     reference_row = alignment_by_quote.get(quote_index, {})
     reference_identity = _target_identity(reference_row)
     mention_to_ids, cluster_to_ids = _reference_cluster_maps(
-        entities, bundle["baseline_assignments"], bundle["reference_rows"]
+        entities,
+        bundle["baseline_assignments"],
+        bundle["reference_rows"],
+        manual_mention_identity_map=bundle.get("manual_mention_identity_map", {}),
+        manual_cluster_links=bundle.get("manual_cluster_links", {}),
     )
 
     score_rows = [
