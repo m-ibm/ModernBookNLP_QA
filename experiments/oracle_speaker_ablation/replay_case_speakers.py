@@ -157,6 +157,7 @@ def replay_case(
     mention_embeddings: dict[tuple[int, int], torch.Tensor],
     future_windows: list[int | None],
     logit_bias_scale: float = 1.0,
+    include_critical_breakpoints: bool = False,
 ) -> dict[str, Any]:
     entities = bundle["entities"]
     quotes = bundle["quotes"]
@@ -206,6 +207,7 @@ def replay_case(
         candidate_features = list(row.get("candidate_features", []))
         candidate_vectors = []
         candidate_details = []
+        candidate_source_positions = []
         pair_features = []
         for local_index, entity_index in enumerate(candidate_ids):
             if entity_index is None:
@@ -228,6 +230,7 @@ def replay_case(
             )
             pair_features.append(torch.cat((quote_vector, candidate_vector)))
             candidate_vectors.append(candidate_vector)
+            candidate_source_positions.append(local_index)
             candidate_details.append({
                 "entity_index": entity_index,
                 "start_token": start,
@@ -268,9 +271,11 @@ def replay_case(
             model_logits = projection(pair_batch).squeeze(-1).cpu().tolist()
         stored_logits = list(row.get("model_candidate_logits", []))
         aligned_errors = [
-            abs(float(model_logit) - float(stored_logits[local_index]))
-            for local_index, model_logit in enumerate(model_logits)
-            if local_index < len(stored_logits)
+            abs(float(model_logit) - float(stored_logits[source_index]))
+            for model_logit, source_index in zip(
+                model_logits, candidate_source_positions
+            )
+            if source_index < len(stored_logits)
         ]
         if aligned_errors:
             max_logit_reconstruction_error = max(
@@ -291,8 +296,28 @@ def replay_case(
             "candidates": candidate_details,
         })
 
+    requested_window_keys = {
+        "unbounded" if window is None else int(window)
+        for window in future_windows
+    }
+    critical_windows = set()
+    if include_critical_breakpoints:
+        critical_windows = {
+            int(candidate["distance_after_quote_tokens"])
+            for context in context_cache
+            for candidate in context.get("candidates", [])
+            if candidate["is_future"]
+        }
+    extra_critical_windows = sorted(
+        window for window in critical_windows
+        if window not in requested_window_keys
+    )
+    all_windows = list(future_windows) + extra_critical_windows
     results_by_window: list[dict[str, Any]] = []
-    for window in future_windows:
+    critical_breakpoint_results: list[dict[str, Any]] = []
+    for window in all_windows:
+        window_key = "unbounded" if window is None else int(window)
+        include_candidate_details = window_key in requested_window_keys
         context_results = []
         for context in context_cache:
             if context.get("error"):
@@ -303,7 +328,7 @@ def replay_case(
                 })
                 continue
             eligible = [
-                candidate for candidate in context["candidates"]
+                dict(candidate) for candidate in context["candidates"]
                 if future_candidate_allowed(
                     candidate["start_token"], q_end, window
                 )
@@ -320,7 +345,15 @@ def replay_case(
                 candidate["rank_in_context"] = rank
                 candidate["probability_in_context"] = probability
             if eligible:
-                context_results.append({
+                target_rank = next(
+                    (
+                        rank for rank, candidate in enumerate(eligible, start=1)
+                        if reference_identity is not None
+                        and reference_identity in candidate["reference_identity_ids"]
+                    ),
+                    None,
+                )
+                context_result = {
                     "context_graph_index": context["context_graph_index"],
                     "context_start_token": context.get("context_start_token"),
                     "context_end_token": context.get("context_end_token"),
@@ -335,8 +368,12 @@ def replay_case(
                         probabilities[0] - probabilities[1]
                         if len(probabilities) > 1 else probabilities[0]
                     ),
-                    "candidates": eligible,
-                })
+                    "target_candidate_rank": target_rank,
+                    "target_candidate_present": target_rank is not None,
+                }
+                if include_candidate_details:
+                    context_result["candidates"] = eligible
+                context_results.append(context_result)
             else:
                 context_results.append({
                     "context_graph_index": context["context_graph_index"],
