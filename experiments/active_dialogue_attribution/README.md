@@ -23,7 +23,7 @@ Also provide:
 - The maintained \`book.csv\` used for evaluation only.
 - Optionally, the ModernQA \`qa_audit.jsonl\` produced with \`MODERNBOOKNLP_QA_AUDIT\`. This is required for meaningful C model-score comparisons. The runner consumes only the top-k candidates stored in that audit. It does not rerun ModernBERT.
 
-The runner requires \`Book.tokens\` token IDs to be contiguous and zero-based, matching the span conventions used by ModernBookNLP. It supports the current TSV headers emitted by BookNLP and the oracle-speaker experiment.
+The runner requires \`Book.tokens\` IDs to be unique and contiguous. It normalizes a contiguous range with a nonzero starting ID to zero-based coordinates and applies the same offset to dependency heads, entity spans, quote spans, and quote speaker-mention spans. Duplicate or sparse IDs fail with a diagnostic rather than silently misaligning evidence. It supports the current TSV headers emitted by BookNLP and the oracle-speaker experiment.
 
 ## Run
 
