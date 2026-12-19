@@ -331,6 +331,8 @@ def convert(G) :
         quote_ids = []
         to_keep = []
         mention_ids = []
+        context_ids = []
+        context_spans = []
         for v in range(len(subG)) : 
            
             if 'node_type' not in subG.nodes[v] : 
@@ -372,6 +374,11 @@ def convert(G) :
             else : 
                 node_type.append(0)
                 spans.append((0,0))
+                context_ids.append(str(inv_mapp[v]))
+                context_spans.append((
+                    int(subG.nodes[v].get("start", 0)),
+                    int(subG.nodes[v].get("end", 0)),
+                ))
                 
             if 'input_ids' in subG.nodes[v]:
                 input_ids.append(subG.nodes[v]['input_ids'])
@@ -389,6 +396,8 @@ def convert(G) :
         # data.speakers = torch.LongTensor(speakers)
         data.quote_ids = quote_ids
         data.mention_ids = mention_ids
+        data.context_ids = context_ids
+        data.context_spans = context_spans
         # data.spans_m = torch.LongTensor(spans_m).t()
 
         list_of_graphs.append(data)

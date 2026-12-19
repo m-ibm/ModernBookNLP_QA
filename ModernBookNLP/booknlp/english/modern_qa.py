@@ -60,6 +60,14 @@ from torch.utils.data import DataLoader
 # from baseline_model import Baseline
 # from your_training_module import collate_fn
 from booknlp.english.inp_to_graph import build_inference_graph, WordAligner, to_direct_input
+from booknlp.english.speaker_pointer_confidence import (
+    evaluate_speaker_pointer,
+    validate_confidence_thresholds,
+)
+from booknlp.english.dialogue_context_ranking import (
+    build_quote_position_index,
+    candidate_dialogue_features,
+)
 import torch.nn as nn 
 from transformers import ModernBertModel
 import torch_geometric.nn as conv_nn
@@ -146,6 +154,9 @@ class ModernQA(nn.Module) :
         )
 
         self.special_ids = torch.LongTensor([50280, 50282, 50283, 50281, 50284])
+        self.capture_candidate_embeddings = False
+        self.capture_candidate_embedding_quote_indices = None
+        self.last_embedding_audit = []
 
     def _get_input_embeddings(self, g, input_ids, att_mask,  st, et) : 
         
@@ -172,11 +183,45 @@ class ModernQA(nn.Module) :
         quote_x = x[g.node_types==1]#[g.is_pred]
         m_x = x[g.node_types==2]#[g.is_pred]
         
-        
         embs = []
-        for bs in range(g.batch_q.max()+1) : 
+        batch_count = int(g.batch_q.max().item()) + 1 if g.batch_q.numel() else 0
+        for bs in range(batch_count):
             qx = quote_x[g.batch_q==bs]#[g.is_pred[bs]] #[q, H]
             mx = m_x[g.batch_m==bs]#[g.is_pred[bs]] # [m,H]]
+
+            if self.capture_candidate_embeddings:
+                def parse_graph_id(value):
+                    if value is None:
+                        return None
+                    if isinstance(value, (list, tuple)):
+                        if not value:
+                            return None
+                        value = value[0]
+                    if value is None:
+                        return None
+                    return int(str(value).split("_", 1)[1])
+
+                quote_ids = [parse_graph_id(value) for value in g.quote_ids[bs]]
+                mention_ids = [parse_graph_id(value) for value in g.mention_ids[bs]]
+                if len(quote_ids) != qx.size(0) or len(mention_ids) != mx.size(0):
+                    raise RuntimeError(
+                        "ModernQA embedding audit IDs do not align with quote/mention nodes"
+                    )
+                target_ids = self.capture_candidate_embedding_quote_indices
+                selected_positions = [
+                    index for index, quote_id in enumerate(quote_ids)
+                    if target_ids is None or quote_id in target_ids
+                ]
+                if selected_positions:
+                    selected_quote_ids = [quote_ids[index] for index in selected_positions]
+                    self.last_embedding_audit.append({
+                        "batch_index": int(getattr(self, "current_batch_index", -1)),
+                        "graph_in_batch_index": int(bs),
+                        "quote_indices": selected_quote_ids,
+                        "quote_embeddings": qx[selected_positions].detach().float().cpu(),
+                        "mention_indices": mention_ids,
+                        "mention_embeddings": mx.detach().float().cpu(),
+                    })
 
             qx_rep = qx.repeat_interleave(mx.size(0), dim=0)   # [q*m, H]
 
@@ -288,10 +333,43 @@ class GraphQuotationAttribution:
         self,
         batch_size: int = 32,
         device: Optional[str] = None,
-        is_direct=False
+        is_direct=False,
+        min_speaker_probability: float = 0.0,
+        min_speaker_margin: float = 0.0,
+        speaker_ranking_mode: str = "model",
+        capture_candidate_scores: bool = False,
+        reporting_verbs: Optional[List[str]] = None,
+        candidate_audit_quote_indices: Optional[List[int]] = None,
     ):
-        
+
+        (
+            self.min_speaker_probability,
+            self.min_speaker_margin,
+        ) = validate_confidence_thresholds(
+            min_speaker_probability, min_speaker_margin
+        )
+        if speaker_ranking_mode not in {"model", "dialogue_context"}:
+            raise ValueError(
+                "speaker_ranking_mode must be 'model' or 'dialogue_context'"
+            )
+        self.speaker_ranking_mode = speaker_ranking_mode
+        self.capture_candidate_scores = bool(capture_candidate_scores)
+        self.candidate_audit_quote_indices = (
+            {int(index) for index in candidate_audit_quote_indices}
+            if candidate_audit_quote_indices is not None else None
+        )
+        self.last_candidate_embedding_audit = []
+        self.reporting_verbs = (
+            {str(verb).casefold() for verb in reporting_verbs}
+            if reporting_verbs else None
+        )
+        self.last_candidate_score_audit = []
+        self.last_attribution_diagnostics = []
         self.model = ModernQA(MODEL_CONFIG)
+        self.model.capture_candidate_embeddings = self.capture_candidate_scores
+        self.model.capture_candidate_embedding_quote_indices = (
+            self.candidate_audit_quote_indices
+        )
         if not is_direct : 
             model_path = os.path.join(MODEL_PATH, "ModernBERT_T2000.safetensors")
             if not os.path.exists(model_path) : 
@@ -368,8 +446,12 @@ class GraphQuotationAttribution:
         the largest quote index actually observed in `quote_ids`.
         """
 
+        self.last_candidate_score_audit = []
+        self.last_candidate_embedding_audit = []
+        self.model.last_embedding_audit = []
         # K does not matter here, we use it for compatibility with the training-time graph builder
         graphs = build_inference_graph(quotes, entities, tokens, self.aligner, N=2000, S=512, K=200)
+        quote_position_index = build_quote_position_index(quotes)
         if self.is_direct : 
             graphs = to_direct_input(graphs)
         print(f'Processing {len(graphs)} inputs')
@@ -384,9 +466,21 @@ class GraphQuotationAttribution:
             collate_fn=partial(collate_fn)#, data_args=self.data_args),
         )
 
+        # Preserve the existing cross-window winner rule: the usable candidate
+        # with the greatest top-1 probability wins. Keep its margin and candidate
+        # count from that same context window so the confidence gate evaluates
+        # the pointer that would otherwise have been returned.
         best_score: Dict[int, float] = {}
         best_mention: Dict[int, int] = {}
-        max_quote_idx = -1
+        best_margin: Dict[int, float] = {}
+        best_second_probability: Dict[int, Optional[float]] = {}
+        best_candidate_count: Dict[int, int] = {}
+        winning_window: Dict[int, int] = {}
+
+        # Also retain the raw top candidate in each quote's strongest context,
+        # even when that candidate is a virtual/null mention. This makes
+        # abstentions diagnosable rather than silently dropping them.
+        raw_best: Dict[int, Dict[str, object]] = {}
 
         # Optional diagnostic export; inert unless explicitly enabled by env var.
         audit_path = os.environ.get("MODERNBOOKNLP_QA_AUDIT")
@@ -395,8 +489,8 @@ class GraphQuotationAttribution:
         except ValueError as exc:
             raise ValueError("MODERNBOOKNLP_QA_AUDIT_TOP_K must be an integer") from exc
         audit_rows = []
-        winning_window: Dict[int, int] = {}
         context_graph_index = 0
+        context_index_map = {}
 
         device_type = 'cuda' if 'cuda' in self.device else 'cpu'
         
@@ -409,10 +503,47 @@ class GraphQuotationAttribution:
                     st = batch["st"].to(self.device)
                     et = batch["et"].to(self.device)
     
+                    self.model.current_batch_index = int(batch_index)
                     out = self.model(g, input_ids, att_mask, st, et)
     
                     for bs, scores in enumerate(out):
+                        this_context_index = context_graph_index
+                        context_index_map[(batch_index, bs)] = this_context_index
+                        context_graph_index += 1
+
                         if scores.numel() == 0:
+                            # A quote graph can have no mention nodes. Preserve an
+                            # empty candidate record so Tier A+B can still score
+                            # the quote representation against global anchors.
+                            if self.capture_candidate_scores:
+                                quote_ids_empty = [
+                                    self._parse_id(item[0]) if item else None
+                                    for item in g.quote_ids[bs]
+                                ]
+                                for quote_index in quote_ids_empty:
+                                    if quote_index is None or quote_index < 0:
+                                        continue
+                                    context_span = None
+                                    context_node_id = None
+                                    if hasattr(g, "context_spans") and g.context_spans[bs]:
+                                        context_span = list(g.context_spans[bs][0])
+                                    if hasattr(g, "context_ids") and g.context_ids[bs]:
+                                        context_node_id = str(g.context_ids[bs][0])
+                                    self.last_candidate_score_audit.append({
+                                        "quote_index": int(quote_index),
+                                        "context_graph_index": int(this_context_index),
+                                        "context_node_id": context_node_id,
+                                        "context_start_token": (
+                                            int(context_span[0]) if context_span else None
+                                        ),
+                                        "context_end_token": (
+                                            int(context_span[1]) if context_span else None
+                                        ),
+                                        "candidate_entity_indices": [],
+                                        "candidate_logits": [],
+                                        "model_candidate_logits": [],
+                                        "candidate_features": [],
+                                    })
                             continue
     
                         # `is_pred[bs]` / `quote_ids[bs]` are both indexed over
@@ -429,26 +560,135 @@ class GraphQuotationAttribution:
                             # for k, keep in enumerate(is_pred_bs)
                             # if keep
                         # ]
-    
+
                         # All mention-type nodes in this graph are candidates
                         # (see forward(): mx = m_x[batch_m==bs], no is_pred mask).
                         mention_ids_bs = g.mention_ids[bs]
                         m_gidx = [self._parse_id(mid[0]) for mid in mention_ids_bs]
-    
+
+                        # Build dialogue evidence when ranking or full candidate
+                        # auditing is enabled. In model mode it remains diagnostic
+                        # only and leaves the ModernBERT logits unchanged.
+                        model_scores = scores
+                        context_feature_rows = []
+                        collect_dialogue_features = (
+                            self.speaker_ranking_mode == "dialogue_context"
+                            or self.capture_candidate_scores
+                        )
+                        if self.speaker_ranking_mode == "dialogue_context":
+                            scores = model_scores.clone()
+                        if collect_dialogue_features:
+                            for quote_row, quote_index in enumerate(q_gidx):
+                                row_features = []
+                                for local_index, entity_index in enumerate(m_gidx):
+                                    if quote_index is None or entity_index is None:
+                                        feature = {"logit_bias": 0.0}
+                                    else:
+                                        feature = candidate_dialogue_features(
+                                            int(quote_index), int(entity_index),
+                                            quotes, entities, tokens,
+                                            quote_position_index=quote_position_index,
+                                            speech_verbs=self.reporting_verbs,
+                                        )
+                                    if self.speaker_ranking_mode == "dialogue_context":
+                                        scores[quote_row, local_index] += float(
+                                            feature.get("logit_bias", 0.0)
+                                        )
+                                    row_features.append(feature)
+                                context_feature_rows.append(row_features)
+                        else:
+                            context_feature_rows = [
+                                [{"logit_bias": 0.0} for _ in m_gidx]
+                                for _ in q_gidx
+                            ]
+
                         probs = torch.softmax(scores, dim=-1)
                         top_vals, top_local = probs.max(dim=-1)
+                        candidate_count = int(probs.size(1))
+                        if candidate_count > 1:
+                            top_two = torch.topk(probs, k=2, dim=-1).values
+                            second_values = top_two[:, 1]
+                            margin_values = top_two[:, 0] - top_two[:, 1]
+                        else:
+                            # A single candidate's p=1 is mechanical, not
+                            # evidence of a discriminative choice.
+                            second_values = torch.zeros_like(top_vals)
+                            margin_values = torch.zeros_like(top_vals)
 
-                        this_context_index = context_graph_index
-                        context_graph_index += 1
-                        
-                        for quote_row, (qg, val, local) in enumerate(
-                            zip(q_gidx, top_vals.tolist(), top_local.tolist())
+                        for quote_row, (qg, val, local, second_probability, margin) in enumerate(
+                            zip(
+                                q_gidx,
+                                top_vals.tolist(),
+                                top_local.tolist(),
+                                second_values.tolist(),
+                                margin_values.tolist(),
+                            )
                         ):
                             if qg is None or qg < 0:
                                 continue  # virtual / non-predicted quote node
-                            max_quote_idx = max(max_quote_idx, qg)
 
                             mg = m_gidx[local]
+                            raw_candidate_index = (
+                                int(mg) if mg is not None else None
+                            )
+                            if (
+                                qg not in raw_best
+                                or val > raw_best[qg]["top_probability"]
+                            ):
+                                raw_best[qg] = {
+                                    "top_candidate_entity_index": (
+                                        raw_candidate_index
+                                        if raw_candidate_index is not None
+                                        and raw_candidate_index >= 0
+                                        else None
+                                    ),
+                                    "top_probability": float(val),
+                                    "second_probability": float(second_probability),
+                                    "probability_margin": float(margin),
+                                    "candidate_count": candidate_count,
+                                    "context_graph_index": this_context_index,
+                                }
+
+                            if (
+                                self.capture_candidate_scores
+                                and (
+                                    self.candidate_audit_quote_indices is None
+                                    or int(qg) in self.candidate_audit_quote_indices
+                                )
+                            ):
+                                # Preserve the complete candidate list only for
+                                # requested quote cases (or all quotes for the
+                                # existing identity ablation).
+                                context_span = None
+                                context_node_id = None
+                                if hasattr(g, "context_spans") and g.context_spans[bs]:
+                                    context_span = list(g.context_spans[bs][0])
+                                if hasattr(g, "context_ids") and g.context_ids[bs]:
+                                    context_node_id = str(g.context_ids[bs][0])
+                                self.last_candidate_score_audit.append({
+                                    "quote_index": int(qg),
+                                    "context_graph_index": int(this_context_index),
+                                    "context_node_id": context_node_id,
+                                    "context_start_token": (
+                                        int(context_span[0]) if context_span else None
+                                    ),
+                                    "context_end_token": (
+                                        int(context_span[1]) if context_span else None
+                                    ),
+                                    "candidate_entity_indices": [
+                                        int(entity_index) if entity_index is not None else None
+                                        for entity_index in m_gidx
+                                    ],
+                                    "candidate_logits": [
+                                        float(value) for value in scores[quote_row].detach().float().cpu().tolist()
+                                    ],
+                                    "model_candidate_logits": [
+                                        float(value) for value in model_scores[quote_row].detach().float().cpu().tolist()
+                                    ],
+                                    "candidate_features": [
+                                        dict(feature) for feature in context_feature_rows[quote_row]
+                                    ],
+                                })
 
                             if audit_path:
                                 candidate_count = int(probs.size(1))
@@ -462,11 +702,22 @@ class GraphQuotationAttribution:
                                     start=1,
                                 ):
                                     entity_idx = m_gidx[candidate_local]
+                                    ctx_feature = context_feature_rows[quote_row][candidate_local]
                                     candidate = {
                                         "rank": rank,
                                         "entity_index": entity_idx,
                                         "probability": float(candidate_prob),
                                         "logit": float(scores[quote_row, candidate_local].item()),
+                                        "model_logit": float(model_scores[quote_row, candidate_local].item()),
+                                        "context_logit_bias": float(ctx_feature.get("logit_bias", 0.0)),
+                                        "context_position": ctx_feature.get("position"),
+                                        "context_is_unquoted": ctx_feature.get("is_unquoted"),
+                                        "context_is_prior_unquoted_per": ctx_feature.get("is_prior_unquoted_per"),
+                                        "context_reporting_verb": ctx_feature.get("reporting_verb"),
+                                        "context_reporting_verb_index": ctx_feature.get("reporting_verb_index"),
+                                        "context_has_local_reporting_relation": ctx_feature.get("has_local_reporting_relation"),
+                                        "context_is_potential_speaker": ctx_feature.get("is_potential_speaker"),
+                                        "ranking_mode": self.speaker_ranking_mode,
                                     }
                                     if entity_idx is not None and 0 <= entity_idx < len(entities):
                                         entity_start, entity_end, entity_cat, entity_text = entities[entity_idx]
@@ -499,6 +750,9 @@ class GraphQuotationAttribution:
                                     "quote_text": quote_text,
                                     "top1_entity_index": int(mg) if mg is not None else None,
                                     "top1_probability": float(val),
+                                    "second_probability": float(second_probability),
+                                    "top1_probability_margin": float(margin),
+                                    "ranking_mode": self.speaker_ranking_mode,
                                     "candidate_count": candidate_count,
                                     "scored_entity_indices": [
                                         int(entity_index) for entity_index in m_gidx
@@ -507,19 +761,97 @@ class GraphQuotationAttribution:
                                     "candidates": candidates,
                                 })
 
-                            if mg is None or mg < 0:
-                                continue  # top choice was a virtual/placeholder mention -> no speaker
+                            if mg is None or mg < 0 or mg >= len(entities):
+                                continue  # no usable mention pointer in this context
 
                             if qg not in best_score or val > best_score[qg]:
-                                best_score[qg] = val
-                                best_mention[qg] = mg
+                                best_score[qg] = float(val)
+                                best_mention[qg] = int(mg)
+                                best_margin[qg] = float(margin)
+                                best_second_probability[qg] = (
+                                    float(second_probability)
+                                    if candidate_count > 1 else None
+                                )
+                                best_candidate_count[qg] = candidate_count
                                 winning_window[qg] = this_context_index
 
-        size = max_quote_idx +1 #n_quotes if n_quotes is not None else max_quote_idx + 1
+        # Keep one output slot per source quote, including trailing quotes for
+        # which no candidate graph was produced.
+        size = len(quotes)
         attributed_quotations: List[Optional[int]] = [None] * size
-        for qg, mg in best_mention.items():
-            if qg < size:
-                attributed_quotations[qg] = mg
+        diagnostics_by_quote: Dict[int, Dict[str, object]] = {}
+
+        for quote_index in range(size):
+            if quote_index in best_mention:
+                top_probability = best_score[quote_index]
+                probability_margin = best_margin[quote_index]
+                candidate_count = best_candidate_count[quote_index]
+                accepted, abstention_reason = evaluate_speaker_pointer(
+                    top_probability,
+                    probability_margin,
+                    candidate_count,
+                    self.min_speaker_probability,
+                    self.min_speaker_margin,
+                )
+                final_pointer = best_mention[quote_index] if accepted else None
+                if accepted:
+                    attributed_quotations[quote_index] = final_pointer
+
+                diagnostics_by_quote[quote_index] = {
+                    "quote_index": quote_index,
+                    "top_candidate_entity_index": best_mention[quote_index],
+                    "speaker_pointer_entity_index": final_pointer,
+                    "top_probability": top_probability,
+                    "second_probability": best_second_probability[quote_index],
+                    "probability_margin": probability_margin,
+                    "candidate_count": candidate_count,
+                    "context_graph_index": winning_window[quote_index],
+                    "accepted": accepted,
+                    "abstention_reason": abstention_reason,
+                }
+            elif quote_index in raw_best:
+                raw = raw_best[quote_index]
+                diagnostics_by_quote[quote_index] = {
+                    "quote_index": quote_index,
+                    "top_candidate_entity_index": raw["top_candidate_entity_index"],
+                    "speaker_pointer_entity_index": None,
+                    "top_probability": raw["top_probability"],
+                    "second_probability": raw["second_probability"],
+                    "probability_margin": raw["probability_margin"],
+                    "candidate_count": raw["candidate_count"],
+                    "context_graph_index": raw["context_graph_index"],
+                    "accepted": False,
+                    "abstention_reason": "top_candidate_is_null_or_invalid",
+                }
+            else:
+                diagnostics_by_quote[quote_index] = {
+                    "quote_index": quote_index,
+                    "top_candidate_entity_index": None,
+                    "speaker_pointer_entity_index": None,
+                    "top_probability": None,
+                    "second_probability": None,
+                    "probability_margin": None,
+                    "candidate_count": 0,
+                    "context_graph_index": None,
+                    "accepted": False,
+                    "abstention_reason": "no_scored_candidates",
+                }
+
+        self.last_attribution_diagnostics = [
+            diagnostics_by_quote[index] for index in range(size)
+        ]
+        if self.capture_candidate_scores:
+            embedding_records = []
+            for record in self.model.last_embedding_audit:
+                key = (
+                    int(record["batch_index"]),
+                    int(record["graph_in_batch_index"]),
+                )
+                embedding_records.append({
+                    **record,
+                    "context_graph_index": context_index_map.get(key),
+                })
+            self.last_candidate_embedding_audit = embedding_records
 
         if audit_path:
             audit_file = os.path.abspath(os.path.expanduser(audit_path))
@@ -527,11 +859,20 @@ class GraphQuotationAttribution:
             with open(audit_file, "w", encoding="utf-8") as audit_out:
                 for row in audit_rows:
                     quote_idx = row["quote_index"]
+                    diagnostic = diagnostics_by_quote.get(quote_idx, {})
                     row["selected_context_by_existing_rule"] = (
                         winning_window.get(quote_idx) == row["context_graph_index"]
                     )
                     row["final_selected_entity_index"] = best_mention.get(quote_idx)
                     row["final_selected_confidence"] = best_score.get(quote_idx)
+                    row["final_probability_margin"] = best_margin.get(quote_idx)
+                    row["final_speaker_pointer_entity_index"] = (
+                        diagnostic.get("speaker_pointer_entity_index")
+                    )
+                    row["speaker_pointer_accepted"] = diagnostic.get("accepted", False)
+                    row["abstention_reason"] = diagnostic.get("abstention_reason")
+                    row["min_speaker_probability"] = self.min_speaker_probability
+                    row["min_speaker_margin"] = self.min_speaker_margin
                     audit_out.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(
                 f"Quotation-attribution candidate audit written: {audit_file} "

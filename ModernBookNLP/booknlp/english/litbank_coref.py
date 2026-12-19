@@ -21,13 +21,23 @@ class LitBankCoref:
 		self.model.eval()
 
 
-	def tag(self, tokens, g_ents, refs, ref_gender, attributed_quotations, quotes):
+	def tag(
+		self, tokens, g_ents, refs, ref_gender, attributed_quotations, quotes,
+		cluster_identical_nominals=True,
+	):
 		sentences, ents, max_words, max_ents=self.convert_data(tokens, g_ents)
-		assignments,global_entities=self.test(sentences, ents, max_words, max_ents, refs, ref_gender, attributed_quotations, quotes)
+		assignments,global_entities=self.test(
+			sentences, ents, max_words, max_ents, refs, ref_gender,
+			attributed_quotations, quotes,
+			cluster_identical_nominals=cluster_identical_nominals,
+		)
 		return assignments
 
 
-	def test(self, test_doc, test_ents, max_words, max_ents, refs, ref_gender, attributed_quotations, quotes):
+	def test(
+		self, test_doc, test_ents, max_words, max_ents, refs, ref_gender,
+		attributed_quotations, quotes, cluster_identical_nominals=True,
+	):
 
 		global_entities=[]
 		for ents in test_ents:
@@ -51,7 +61,8 @@ class LitBankCoref:
 		for ent in global_entities:
 			e_list.append((ent.global_start, ent.global_end, "%s_%s" % (ent.proper, ent.ner_cat), ent.text))
 
-		assignments=nameCoref.cluster_noms(e_list, assignments)
+		if cluster_identical_nominals:
+			assignments=nameCoref.cluster_noms(e_list, assignments)
 
 		for ass in assignments:
 			if ass == -1:
